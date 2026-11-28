@@ -123,6 +123,17 @@ What was found on the way, measured:
   (green). Now a pass ahead of a bake makes them past the line
   (`VICTORY_BAKE_OVER_LINE_MB`, 1024 per pass; 0-1.6 GB per run in all):
   faces right in 6 runs of 6, frame time unchanged (63-67 ms).
+- **Warped faces (the protagonist's above all)**: the face rig is a small
+  neural network of compute programs. One of them, an interpreter
+  (`0aa79340`), reads in each step what other waves wrote in the step
+  before, across a group barrier. RADV runs compute in WGP mode (two L0
+  caches per group) and, with the Vulkan memory model vkd3d-proton uses,
+  made those reads neither coherent nor invalidated at the barrier, so they
+  hit stale cache lines. The translator now declares the typed UAVs of such
+  programs globally coherent, and victory gives vkd3d-proton a quirks file
+  (`LEGACY_MEMORY_MODEL_COHERENT_IMAGES`) so they get coherent loads.
+  Replayed from a captured frame, the outputs now match a CPU emulation of
+  the console code exactly (151 of 278 values were off). Game check pending.
 - **Indirect light**: with ray tracing off, rooms and faces had only direct
   light; `VICTORY_AMBIENT=1` (the stand-in estimated from the frame) is a
   Linux default now.

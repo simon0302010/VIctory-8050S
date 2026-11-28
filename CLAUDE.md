@@ -24,7 +24,7 @@ Read this section first; sections 6-7d hold the details and history.
 - "title suspended; ending the title" = the game was closed (by the user),
   not focus loss.
 
-**State of the tree:** clean, builds, pushed (`a54f1589`). Installed build in
+**State of the tree:** builds, pushed (face fix `bd51087d`). Installed build in
 the runtime is older than the last few commits (rebuild with
 `victory-sandbox build` before the next game run; building is fine while the
 user plays, running is not).
@@ -35,92 +35,59 @@ characters animate (16258208, `VICTORY_D16_TABLES=1` default), faces no
 longer snap back (7ff9227a, `VICTORY_ASYNC_SUBMIT=1` default, frame time
 63-65 ms).
 
-### 0.1 Task 1 (top priority): the protagonist's face (Formula 0aa79340)
+### 0.1 Task 1: the protagonist's face (Formula 0aa79340): FIXED in the replay (bd51087d), game check pending
 
-Symptom: her mouth wide open, face distorted (user: "zombie"). Skipping only
-`0aa7934094794dbf` (`VICTORY_SKIP_PIPELINES`, diagnostics build) gives a
-normal closed mouth, so the Formula's translation computes wrong values.
+Symptom was: her mouth wide open, face warped ("zombie"), some other
+characters too. Skipping only `0aa7934094794dbf` gave a closed mouth.
 
-Offline setup (no game needed):
-- Replay folder: `~/.local/share/victory-sandbox/runtime/logs/replay/`
-  (`slots.txt`, `scratch.bin` 24 MB, `blob.bin` = 12-step blob,
-  `blob12.bin` = pristine copy, `controls.bin`, `out.bin`, `cb.bin`;
-  `scratch-orig.bin` = pristine scratch; `ref-scratch.bin`/`ref-out.bin` =
-  emulator reference for 12 steps; `formula.dxil` written by each replay).
-  Keep `blob.bin`/`scratch.bin` restored to the pristine copies after probes.
-- Replay test: `face_network_formula_replay` in
-  `crates/victory-shader/src/emit/stride_tests.rs`; build with
-  `cargo test --release --target x86_64-pc-windows-gnu -p victory-shader --lib --no-run`,
-  copy the newest `target/x86_64-pc-windows-gnu/release/deps/victory_shader-*.exe`
-  to `runtime/shader-tests.exe`.
-- `linux/check/formula/try.sh [VAR=val ...]`: runs the replay (with
-  `VICTORY_F16_NEAREST=1 VICTORY_D16_TABLES=1`) and prints how many halves of
-  scratch/out differ from the emulator reference. Baseline: **133 / 151**.
-- Emulator: `python3 -I linux/check/formula/emu.py linux/check/formula/0aa7934094794dbf.s <replay dir>`
-  (wave64, exec masks, SDWA, d16; numpy halves; min/max order -0 < +0).
-  Env: `TRACE=<at>,<element>` (stores to one element, with wave/lane/step),
-  `TRACE_LOAD=<wave>,<lane>` (that lane's loads from @24), `DIV=1`,
-  `EMU_NOBARRIER=1`, `EMU_BARRIER_ONCE=1`, `V_D16_ZERO`, `V_F16_KEEP`.
-  Writes `emu-*.bin` and compares with `result-*.bin`.
-- Steps: the 12-step count is blob half 43; patch it (Python:
-  `struct.pack_into('<H', b, 86, K)` on a copy of blob12.bin) to run K steps.
-- dxil-spirv (built, with user OK): `upstream-src/dxil-spirv-tool/build/dxil-spirv x.dxil --glsl --bindless --output f.glsl`
-  (or `--asm`). `spirv-dis` is installed; `dxc` and lavapipe are not.
+**Cause (proven 2026-11-28 night):** RADV runs compute in WGP mode (each of
+the two CUs of a group has its own L0 cache). With the Vulkan memory model
+that vkd3d-proton uses, its texel-buffer loads get no `glc` and the barrier
+gets no `buffer_gl0_inv` (checked in `RADV_DEBUG=shaders` ISA), even for
+workgroup or device visibility (`MakeTexelVisible`, globallycoherent). So
+a wave read a value another wave wrote before the barrier from a stale L0
+line. This was deterministic (133/151 on every replay); results depended on
+wave size (`RADV_PERFTEST=cswave32` changed them). Proof: a vkd3d SPIR-V
+override (`VKD3D_SHADER_OVERRIDE=<dir>` with `<hash>.spv`, made from
+`VKD3D_SHADER_DUMP_PATH` + spirv-dis/sed/spirv-as) adding `VolatileTexel` to
+the reads gave out == emulator.
 
-Findings:
-1. Default f16 rounding is toward zero (host f32tof16); the program sets
-   MODE round = nearest. With `VICTORY_F16_NEAREST=1` one step (K=1) is
-   **bit-exact** against the emulator. This must become a default (Linux
-   default + translator change of cache key: it is already in the shader
-   cache key list).
-2. With nearest, K=2 has **one** wrong value: thread 644 (wave 10, lane 4)
-   multiplies (opcode 5, pc 0x75c) using scratch half 236308 loaded at
-   pc 0x66c in step 2 (s56=1); in the translation it reads the slot's value
-   from before step 1, though thread 0 (wave 0 lane 0) wrote 0x382d there
-   in step 1 (pc 0x6cc, opcode 3), before the barrier. Probe: setting the
-   slot's start value to 1.0 makes the result -2.0; at K=1 the slot holds
-   0x382d at the end (so the write happens in step 1) and the reader's
-   output slot 237636 is untouched (so the read is in step 2).
-3. Ruled out (each changes nothing): translator switches (WAVE_WIDE,
-   WAVE_DEEP_SKIPS, WAVE_LOCAL, WAVE_OWN_BITS, FIRSTLANE_OWN, STRICT_JOINS,
-   CUT_WAITS, HOST_WAVE 32/64, GROUP_SYNC matters but 2 is default);
-   globallycoherent UAVs; one handle per typed UAV in the entry block
-   (dxil-spirv otherwise makes restrict NonWritable/NonReadable variables);
-   both together. Barrier is `OpControlBarrier(Workgroup, QueueFamily,
-   0x948)` at the top of the 12-step loop; stores sit inside the loop; loop
-   exit `step+1 == count`. Single instructions of the program all test exact
-   (valu_tests `sdwa_f16_ops_on_the_halves_of_one_register`,
-   `f16_inline_inverse_two_pi_and_the_formula_sine`; stride_tests
-   `face_network_*` for Mult/Add/SiLU/Clamp/TransposeVecMatMul/VecMatMul incl.
-   second chunk). No same-step cross-wave or cross-lane dependencies exist
-   in the emulator's run, so the program is race-free by design.
-   vkd3d-proton's "WARP" is most likely RADV again: RADV==WARP proves nothing.
+**Fix (bd51087d):**
+- translator (`lower.rs` `handle`, `group_uavs`): typed UAVs of programs
+  that write UAVs and have `s_barrier` are globally coherent (props
+  0x4000), with one handle per descriptor (made at the loading block's
+  tail). A handle that is only read becomes NonWritable in dxil-spirv,
+  which lets the driver reorder it.
+- `apps/victory/src/main.rs` `vkd3d_quirks`: under Wine, writes
+  `vkd3d-quirks.txt` next to victory.exe and sets `VKD3D_SHADER_QUIRKS` to it
+  (`0000000000000000-ffffffffffffffff LEGACY_MEMORY_MODEL_COHERENT_IMAGES`).
+  Shaders that declare globally coherent images then get the GLSL450 model
+  with `Coherent` images, i.e. coherent loads.
+- Switch: `VICTORY_GROUP_UAV_COHERENT=0` restores the old behaviour (in the
+  cache key). `TRANSLATOR_VERSION` is 3 now, so **the warm-up must be redone**
+  (section 3, ~9 min).
+- Replay result: scratch 1 (a +0/-0), out 0 halves off the emulator (was
+  133/151). All `face_network_*` tests pass. Without `VICTORY_F16_NEAREST=1`
+  there are 43/39 halves off by about 1 ulp (max 8e-4), invisible, so
+  nearest stays off: it costs instructions in every f16 op.
+- Test-suite failures `d16_x_loads_read_r16_uint_and_r16_float_views` (needs
+  `VICTORY_D16_TABLES=1`) and `stub_pipeline_is_created` (vkd3d does not
+  check DXIL hashes) predate this and are unrelated.
 
-Plan (in order):
-a. Re-derive by hand, from the blob/controls, the target address of
-   thread 0's store at pc 0x6cc (step 1) and the source address of thread
-   644's load at pc 0x66c (step 2), to rule out an emulator mistake.
-b. Tell driver from translation: ask the user to install `vulkan-swrast`
-   (lavapipe), then run the replay with
-   `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json` (passes
-   into the sandbox? check victory-sandbox's env filter: only VICTORY_,
-   PROTON_, VKD3D_, DXVK_, RADV_, MESA_, AMD_, WINEDEBUG pass - may need a
-   victory-sandbox change, e.g. pass VK_ICD_FILENAMES too). If lavapipe
-   gives the emulator's numbers: RADV/ACO problem -> work around in the
-   translation. If it agrees with RADV: our translation.
-c. Find the faulty construct: read the GLSL around the record loop (the
-   `for(;;)` nest under the barrier loop; the operand loop with the scalar
-   counter s32 and `v_bfi` into v18 halves at 0x620-0x694; the record loop
-   counter s57; exec save/restore `s_and_b64 exec, s[x], s[y]` at loop
-   heads), and/or shrink the work (patch blob records) until K=2 is exact.
-d. Fix in `crates/victory-shader/src/emit/lower.rs`, bump
-   `victory_shader::TRANSLATOR_VERSION` (now 2), make
-   `VICTORY_F16_NEAREST=1` a Linux default, redo the warm-up (section 3,
-   ~9 min, run while the user does not play), then check faces over 3+ runs
-   on state-bench (diner close-up at world+300..340: `linux/check/formula/shot.sh`
-   with offsets; frames shift with frame rate, use several offsets).
-Also kept aside: upstream fix f3578e38 (f16 inline constants in the wave
-simulation) applies cleanly but needs the version bump; take it with (d).
+**Next (needs the user, not while they play):** `victory-sandbox build`,
+then the warm-up, then faces over 3+ runs on state-bench (diner close-up at
+world+300..340, `linux/check/formula/shot.sh`). Check the log for "vkd3d-proton
+shader quirks" and the frame time: coherent loads in barrier programs may
+cost a little.
+
+Tools (kept): replay folder `~/.local/share/victory-sandbox/runtime/logs/replay/`
+(`blob12.bin` pristine; patch blob half 43 to run K steps), test
+`face_network_formula_replay`, `linux/check/formula/try.sh` (passes the
+quirks file `runtime/vkd3d-quirks.txt`), emulator `emu.py` (TRACE=,
+TRACE_LOAD=). Lesson: **when a translation is "right" but the result differs,
+check the driver's memory model (ISA cache bits) before suspecting the
+translator**. The earlier sessions' coherent and one-handle tests failed only
+because RADV dropped the coherence in the Vulkan memory model.
 
 ### 0.2 Task 2: glowing eyes (indoor close-ups: blue-white, no iris)
 
