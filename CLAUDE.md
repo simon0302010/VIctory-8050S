@@ -56,6 +56,36 @@ translator bump (book held only the intro). 6.4 GB swapped after play.
    user 2026-11-28, resets on reboot), then changes made A/B-able
    (VICTORY_AB) so one user session compares both.
 
+### Step 5 probe (2026-11-28 night): udmabuf instead of userptr: WORKS
+- wineserver patch linux/wine/0002 (section memfds MFD_ALLOW_SEALING +
+  F_SEAL_SHRINK|F_SEAL_SEAL; built from the prepared tree in
+  upstream-src/ge-proton/build-server with `make server/wineserver`,
+  installed into the -victory copy; old one at /tmp/claude-1000/wineserver.prev
+  until reboot). victory-sandbox binds /dev/udmabuf (0f7102c). The user has
+  an ACL on /dev/udmabuf.
+- shim: VICTORY_UDMABUF=1 (off) learns section memfds at mmap() (Wine's
+  ntdll.so calls libc mmap: interposable), turns a registered userptr over
+  one stretch of one section into a udmabuf -> DRM_IOCTL_PRIME_FD_TO_HANDLE.
+  Dups of section fds are kept for the run (leak of freed sections: fine
+  for a probe only).
+- linux/userptr-shim/udmabuf_check.c (native, 1 GB, device addresses on):
+  coherent both ways with no flush; per submission 0.023 ms (udmabuf) vs
+  1.427 ms (userptr; 0.017 alone); after mprotect in range 19 ms vs 227 ms.
+  This is why every userptr in-place attempt was slow (confirmed).
+- In game (intro, VICTORY_UDMABUF=1 VICTORY_INPLACE_PROBE=1): runs normally
+  on the new wineserver, the probe's section imports became udmabufs,
+  VERDICT all true (GPU sees CPU writes with no call between, CPU sees GPU
+  writes through other views, writes land under read-only/unmapped views).
+- Census (intro): title buffers 761 MB = private 239 MB (anonymous: still a
+  userptr; needs xmem to back private memory with sections under Wine),
+  view one-run 139 MB (udmabuf-able; inplace.rs turns view memory down
+  today; remaps must let go: title_memory_freeing), view scattered 382 MB
+  (not contiguous). Textures need detiling: stay copies.
+- Next (5b): (a) private title memory as sections under Wine (xmem), so
+  INPLACE=2 gets udmabufs; (b) view one-run buffers in place with
+  invalidation on remap; then measure INPLACE=2 (its doc: not with late
+  wait; check what that costs now). Expected gain unknown until (a) runs.
+
 ## 0. RESUME HERE (updated 2026-11-28 night, after the face fix)
 
 Read this section first; sections 6-7d hold the details and history.
