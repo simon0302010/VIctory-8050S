@@ -5,6 +5,167 @@ to build, run and measure it, everything found so far (with numbers), the
 traps, and the plan. Keep it current: when something is found, measured or
 decided, update the relevant section here **and** the README, then commit.
 
+## 0. RESUME HERE (written 2026-11-28 late, end of a long session)
+
+Read this section first; sections 6-7d hold the details and history.
+
+**Hard rules from the user (current):**
+- The user may be **playing right now** on `runtime/state` (their save, past
+  the intro). **Never start a game run while they play; ask first.** Never
+  touch `runtime/state`. Test runs use `runtime/state-bench` (copy of the
+  morning backup, at the intro) via `VICTORY_DATA_DIR='Z:\victory\state-bench'`;
+  `linux/bench-scene.sh` (and everything calling it) sets that by default.
+  Not yet verified by a run: on the next run, check it boots the intro and
+  that `runtime/state` is unchanged.
+- Sound off in every run we start (`--no-audio`; bench-scene does it).
+- Commit small and often, push `git push personal HEAD:main`.
+- Call stopgaps workarounds; ask before third-party build scripts or
+  installing packages.
+- "title suspended; ending the title" = the game was closed (by the user),
+  not focus loss.
+
+**State of the tree:** clean, builds, pushed (`a54f1589`). Installed build in
+the runtime is older than the last few commits (rebuild with
+`victory-sandbox build` before the next game run; building is fine while the
+user plays, running is not).
+
+**What works now (this session):** heads (8698b5de), face skin no longer
+black/green (b0962534, bake uploads past the card's line), faces of other
+characters animate (16258208, `VICTORY_D16_TABLES=1` default), faces no
+longer snap back (7ff9227a, `VICTORY_ASYNC_SUBMIT=1` default, frame time
+63-65 ms).
+
+### 0.1 Task 1 (top priority): the protagonist's face (Formula 0aa79340)
+
+Symptom: her mouth wide open, face distorted (user: "zombie"). Skipping only
+`0aa7934094794dbf` (`VICTORY_SKIP_PIPELINES`, diagnostics build) gives a
+normal closed mouth, so the Formula's translation computes wrong values.
+
+Offline setup (no game needed):
+- Replay folder: `~/.local/share/victory-sandbox/runtime/logs/replay/`
+  (`slots.txt`, `scratch.bin` 24 MB, `blob.bin` = 12-step blob,
+  `blob12.bin` = pristine copy, `controls.bin`, `out.bin`, `cb.bin`;
+  `scratch-orig.bin` = pristine scratch; `ref-scratch.bin`/`ref-out.bin` =
+  emulator reference for 12 steps; `formula.dxil` written by each replay).
+  Keep `blob.bin`/`scratch.bin` restored to the pristine copies after probes.
+- Replay test: `face_network_formula_replay` in
+  `crates/victory-shader/src/emit/stride_tests.rs`; build with
+  `cargo test --release --target x86_64-pc-windows-gnu -p victory-shader --lib --no-run`,
+  copy the newest `target/x86_64-pc-windows-gnu/release/deps/victory_shader-*.exe`
+  to `runtime/shader-tests.exe`.
+- `linux/check/formula/try.sh [VAR=val ...]`: runs the replay (with
+  `VICTORY_F16_NEAREST=1 VICTORY_D16_TABLES=1`) and prints how many halves of
+  scratch/out differ from the emulator reference. Baseline: **133 / 151**.
+- Emulator: `python3 -I linux/check/formula/emu.py linux/check/formula/0aa7934094794dbf.s <replay dir>`
+  (wave64, exec masks, SDWA, d16; numpy halves; min/max order -0 < +0).
+  Env: `TRACE=<at>,<element>` (stores to one element, with wave/lane/step),
+  `TRACE_LOAD=<wave>,<lane>` (that lane's loads from @24), `DIV=1`,
+  `EMU_NOBARRIER=1`, `EMU_BARRIER_ONCE=1`, `V_D16_ZERO`, `V_F16_KEEP`.
+  Writes `emu-*.bin` and compares with `result-*.bin`.
+- Steps: the 12-step count is blob half 43; patch it (Python:
+  `struct.pack_into('<H', b, 86, K)` on a copy of blob12.bin) to run K steps.
+- dxil-spirv (built, with user OK): `upstream-src/dxil-spirv-tool/build/dxil-spirv x.dxil --glsl --bindless --output f.glsl`
+  (or `--asm`). `spirv-dis` is installed; `dxc` and lavapipe are not.
+
+Findings:
+1. Default f16 rounding is toward zero (host f32tof16); the program sets
+   MODE round = nearest. With `VICTORY_F16_NEAREST=1` one step (K=1) is
+   **bit-exact** against the emulator. This must become a default (Linux
+   default + translator change of cache key: it is already in the shader
+   cache key list).
+2. With nearest, K=2 has **one** wrong value: thread 644 (wave 10, lane 4)
+   multiplies (opcode 5, pc 0x75c) using scratch half 236308 loaded at
+   pc 0x66c in step 2 (s56=1); in the translation it reads the slot's value
+   from before step 1, though thread 0 (wave 0 lane 0) wrote 0x382d there
+   in step 1 (pc 0x6cc, opcode 3), before the barrier. Probe: setting the
+   slot's start value to 1.0 makes the result -2.0; at K=1 the slot holds
+   0x382d at the end (so the write happens in step 1) and the reader's
+   output slot 237636 is untouched (so the read is in step 2).
+3. Ruled out (each changes nothing): translator switches (WAVE_WIDE,
+   WAVE_DEEP_SKIPS, WAVE_LOCAL, WAVE_OWN_BITS, FIRSTLANE_OWN, STRICT_JOINS,
+   CUT_WAITS, HOST_WAVE 32/64, GROUP_SYNC matters but 2 is default);
+   globallycoherent UAVs; one handle per typed UAV in the entry block
+   (dxil-spirv otherwise makes restrict NonWritable/NonReadable variables);
+   both together. Barrier is `OpControlBarrier(Workgroup, QueueFamily,
+   0x948)` at the top of the 12-step loop; stores sit inside the loop; loop
+   exit `step+1 == count`. Single instructions of the program all test exact
+   (valu_tests `sdwa_f16_ops_on_the_halves_of_one_register`,
+   `f16_inline_inverse_two_pi_and_the_formula_sine`; stride_tests
+   `face_network_*` for Mult/Add/SiLU/Clamp/TransposeVecMatMul/VecMatMul incl.
+   second chunk). No same-step cross-wave or cross-lane dependencies exist
+   in the emulator's run, so the program is race-free by design.
+   vkd3d-proton's "WARP" is most likely RADV again: RADV==WARP proves nothing.
+
+Plan (in order):
+a. Re-derive by hand, from the blob/controls, the target address of
+   thread 0's store at pc 0x6cc (step 1) and the source address of thread
+   644's load at pc 0x66c (step 2), to rule out an emulator mistake.
+b. Tell driver from translation: ask the user to install `vulkan-swrast`
+   (lavapipe), then run the replay with
+   `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json` (passes
+   into the sandbox? check victory-sandbox's env filter: only VICTORY_,
+   PROTON_, VKD3D_, DXVK_, RADV_, MESA_, AMD_, WINEDEBUG pass - may need a
+   victory-sandbox change, e.g. pass VK_ICD_FILENAMES too). If lavapipe
+   gives the emulator's numbers: RADV/ACO problem -> work around in the
+   translation. If it agrees with RADV: our translation.
+c. Find the faulty construct: read the GLSL around the record loop (the
+   `for(;;)` nest under the barrier loop; the operand loop with the scalar
+   counter s32 and `v_bfi` into v18 halves at 0x620-0x694; the record loop
+   counter s57; exec save/restore `s_and_b64 exec, s[x], s[y]` at loop
+   heads), and/or shrink the work (patch blob records) until K=2 is exact.
+d. Fix in `crates/victory-shader/src/emit/lower.rs`, bump
+   `victory_shader::TRANSLATOR_VERSION` (now 2), make
+   `VICTORY_F16_NEAREST=1` a Linux default, redo the warm-up (section 3,
+   ~9 min, run while the user does not play), then check faces over 3+ runs
+   on state-bench (diner close-up at world+300..340: `linux/check/formula/shot.sh`
+   with offsets; frames shift with frame rate, use several offsets).
+Also kept aside: upstream fix f3578e38 (f16 inline constants in the wave
+simulation) applies cleanly but needs the version bump; take it with (d).
+
+### 0.2 Task 2: glowing eyes (indoor close-ups: blue-white, no iris)
+
+Cause: `CS_ScreenProbes_TemporalResolve` (34fb51b8) writes the glossy light
+to table (1,192), R11G11B10, sky light indoors without rays. Fix exists in
+`ambient.rs` (`clear_gloss`, `VICTORY_AMBIENT_GLOSS`, default 2) but **the
+whole indirect-light stand-in never ran on this fork**: first a root
+signature mismatch (fixed in a54f1589), now its `RAISE` shader fails to
+compile under Wine's d3dcompiler (E_FAIL, no error text; log line "the
+stand-in's shader did not compile part=RAISE"). Likely the
+`RWByteAddressBuffer stats` with `InterlockedAdd` (Wine's compiler lacks
+parts of RWByteAddressBuffer: section 4 traps) -> rewrite `stats` as
+`RWStructuredBuffer<uint>` and InterlockedAdd on elements, or drop the
+probe stats. Then check the log shows "a stand-in for the indirect light"
+lines and no "no stand-in", compare interiors/eyes over 3 runs (the
+stand-in coming alive changes all indoor lighting: watch for over-bright or
+blotchy rooms; the user once called the stand-in "way better").
+
+### 0.3 Task 3: 8BitDo controller not seen in game
+
+Linux sees "8BitDo Ultimate 2C Wireless Controller" (js0/event19, udev
+joystick tag, user in group input; hidraw nodes with ACL). The game logs only
+device 4 (keyboard stand-in pad) and 5 (keyboard), even when connected
+before launch. victory-sandbox binds joystick event nodes and hidraw
+(`src/main.rs` ~681-707). Next: check inside the sandbox what Wine's winebus
+sees (`WINEDEBUG=+hid,+input`... passes), whether /run/udev is enough for
+SDL/udev enumeration, whether the sandbox needs `/sys/class/hidraw` or
+netlink. Ask the user before long tests (they play).
+
+### 0.4 Task 4: frame rate (15-16 fps -> 30 target), after faces/eyes
+
+GPU work is only 25-33 ms; CPU side limits: the submitting thread
+prepares ~48 ms a frame (refreshes via Wine write-watch, snapshots, card
+compares), recording threads 30+ ms in list calls (`State::tables`). Ideas
+in section 7b. Structural win = title memory in place (unified memory)
+without userptr page-walk costs. Measure with `linux/bench-scene.sh` (now
+on state-bench) and compare medians of 3+ runs.
+
+### 0.5 Other open picture bugs (section 7c/7d)
+Black noise on textures/floors, blinking black triangles/planes,
+checkerboard/comb artifacts, odd lighting. Method that worked today: make
+the bug reproducible in captures, compare G-buffer dumps good vs bad
+(`VICTORY_DUMP_TARGETS=1`), find the stage, then the cause; judge only over
+3-6 runs.
+
 ## 1. What this is
 
 - A fork of VIctory (Marvisak/VIctory → Belobug/VIctory-Belobug-AMD), a
