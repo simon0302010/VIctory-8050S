@@ -742,3 +742,119 @@ fn face_network_silu() {
     eprintln!("silu: {} of {} wrong; first {:?}", bad.len(), x.len(), &bad[..bad.len().min(8)]);
     assert!(bad.is_empty());
 }
+
+/// The title's clamp of the face network (21e30428): as the SiLU's layout,
+/// each half between the low halves of constant words 6 and 7 (`sel_lo`:
+/// both halves of the packed min/max take the low one; the high halves
+/// hold something else here, to tell).
+#[test]
+#[ignore = "needs VICTORY_FACE_DIR with the title's containers"]
+fn face_network_clamp() {
+    let x: Vec<f32> = (0..256).map(|i| (i as f32 - 128.0) / 64.0).collect();
+    let packed: Vec<u32> = x.chunks(2).map(|p| half_bits(p[0]) | half_bits(p[1]) << 16).collect();
+    let mut cb = [0u32; 64];
+    cb[1] = 32;
+    cb[6] = half_bits(-0.5) | half_bits(-1.5) << 16;
+    cb[7] = half_bits(0.75) | half_bits(1.75) << 16;
+    let views = [
+        View::TypedUav(DXGI_FORMAT_R16G16B16A16_UINT, 64, 8),
+        View::DataUav(DXGI_FORMAT_R16G16B16A16_UINT, &packed, 8),
+        View::Cbv(&cb),
+    ];
+    let int = 8 | VIEW_INTEGER;
+    let Some(words) = run_face_program("21e30428bed8410d", &views, vec![int, int, 0], &[], [1, 1, 1]) else { return };
+    let bad: Vec<_> = x
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &v)| {
+            let h = (words[0][i / 2] >> (16 * (i % 2))) as u16;
+            (!halves_near(h, v.clamp(-0.5, 0.75))).then(|| (i, v, super::valu_tests::f16_to_f32(h)))
+        })
+        .collect();
+    eprintln!("clamp: {} of {} wrong; first {:?}", bad.len(), x.len(), &bad[..bad.len().min(8)]);
+    assert!(bad.is_empty());
+}
+
+/// The title's TransposeVecMatMul of the face network (b22a16a1, wave64,
+/// 256 threads): out[r] (all four halves of element `8*c0 + r` at dword 16)
+/// = the sum over k < K of x[k] * M[r][k], x from element `2*c1` on at
+/// dword 8, M row-major (K halves a row) from element `2*c2` at dword 0;
+/// constants: c0..c3, then 1 (x is there), K, rows, chunk 0. Values whose
+/// sums a half holds exactly.
+#[test]
+#[ignore = "needs VICTORY_FACE_DIR with the title's containers"]
+fn face_network_transpose_vec_mat_mul() {
+    const K: usize = 256;
+    const ROWS: usize = 16;
+    let x: Vec<f32> = (0..K).map(|k| [0.25, -0.5, 0.75, 1.0, -0.25][k % 5]).collect();
+    let m: Vec<f32> = (0..ROWS * K).map(|i| [1.0, -1.0, 2.0, 0.5, 0.0, -2.0, 1.0][(i * 7 + i / K) % 7]).collect();
+    let pack = |v: &[f32]| -> Vec<u32> { v.chunks(2).map(|p| half_bits(p[0]) | half_bits(p[1]) << 16).collect() };
+    let (px, pm) = (pack(&x), pack(&m));
+    let mut cb = [0u32; 64];
+    cb[4] = 1;
+    cb[5] = K as u32;
+    cb[6] = ROWS as u32;
+    let views = [
+        View::DataUav(DXGI_FORMAT_R16G16B16A16_UINT, &pm, 8),
+        View::DataUav(DXGI_FORMAT_R16G16B16A16_UINT, &px, 8),
+        View::TypedUav(DXGI_FORMAT_R16G16B16A16_UINT, 16, 8),
+        View::Cbv(&cb),
+    ];
+    let int = 8 | VIEW_INTEGER;
+    let Some(words) = run_face_program("b22a16a178976e1b", &views, vec![int, int, int, 0], &[], [1, 1, 1]) else {
+        return;
+    };
+    let mut bad = vec![];
+    for r in 0..ROWS {
+        let want: f32 = (0..K).map(|k| x[k] * m[r * K + k]).sum();
+        let got = [words[2][2 * r], words[2][2 * r + 1]];
+        let halves = [got[0] as u16, (got[0] >> 16) as u16, got[1] as u16, (got[1] >> 16) as u16];
+        if !halves.iter().all(|&h| halves_near(h, want)) {
+            bad.push((r, want, halves.map(super::valu_tests::f16_to_f32)));
+        }
+    }
+    eprintln!("transpose vec-mat-mul: {} of {ROWS} rows wrong; {:?}", bad.len(), &bad[..bad.len().min(6)]);
+    assert!(bad.is_empty());
+}
+
+/// The title's VecMatMul of the face network (3d65925d, 4x64 threads):
+/// out[n] = the sum over k < K of x[k] * M[k][n] for n < N, M row-major (N
+/// halves a row) in an R16 view at dword 16 from element `8*c2`, x from
+/// element `2*c1` at dword 8, out from element `2*c0` at dword 0 (four a
+/// thread); constants c0..c3, 1, K, N, chunk 0. Threads past K or N leave
+/// before the program's barriers (its LDS tree): K = 100 and N = 12 leave
+/// most of them out, as the title's smaller layers do.
+#[test]
+#[ignore = "needs VICTORY_FACE_DIR with the title's containers"]
+fn face_network_vec_mat_mul() {
+    for (k_len, n_len) in [(100usize, 12usize), (256, 16), (37, 5)] {
+        let x: Vec<f32> = (0..k_len.next_multiple_of(4)).map(|k| if k < k_len { [0.25, -0.5, 0.75, 1.0, -0.25][k % 5] } else { 0.0 }).collect();
+        let m: Vec<f32> = (0..k_len * n_len).map(|i| [1.0, -1.0, 2.0, 0.5, 0.0, -2.0, 1.0][(i * 5 + i / n_len) % 7]).collect();
+        let pack = |v: &[f32]| -> Vec<u32> { v.chunks(2).map(|p| half_bits(p[0]) | half_bits(*p.get(1).unwrap_or(&0.0)) << 16).collect() };
+        let (px, pm) = (pack(&x), pack(&m));
+        let mut cb = [0u32; 64];
+        cb[4] = 1;
+        cb[5] = k_len as u32;
+        cb[6] = n_len as u32;
+        let views = [
+            View::TypedUav(DXGI_FORMAT_R16G16B16A16_UINT, 16, 8),
+            View::DataUav(DXGI_FORMAT_R16G16B16A16_UINT, &px, 8),
+            View::DataUav(DXGI_FORMAT_R16_UINT, &pm, 2),
+            View::Cbv(&cb),
+        ];
+        let int = VIEW_INTEGER;
+        let Some(words) = run_face_program("3d65925d7cd4a39a", &views, vec![8 | int, 8 | int, 2 | int, 0], &[], [1, 1, 1]) else {
+            return;
+        };
+        let mut bad = vec![];
+        for n in 0..n_len {
+            let want: f32 = (0..k_len).map(|k| x[k] * m[k * n_len + n]).sum();
+            let h = (words[0][n / 2] >> (16 * (n % 2))) as u16;
+            if !halves_near(h, want) {
+                bad.push((n, want, super::valu_tests::f16_to_f32(h)));
+            }
+        }
+        eprintln!("vec-mat-mul K={k_len} N={n_len}: {} of {n_len} wrong; {:?}", bad.len(), &bad[..bad.len().min(6)]);
+        assert!(bad.is_empty());
+    }
+}
