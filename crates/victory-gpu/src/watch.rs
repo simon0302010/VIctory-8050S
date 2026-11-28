@@ -1671,6 +1671,20 @@ impl Bits {
         unsafe { piece.as_ref() }
     }
 
+    /// A zeroed piece made on the heap directly (no 8 KiB array on the
+    /// stack of every caller: see `Landed::new_piece`).
+    #[cold]
+    #[inline(never)]
+    fn new_piece() -> *mut BitsPiece {
+        let layout = std::alloc::Layout::new::<BitsPiece>();
+        // SAFETY: a non-zero size; all-zero bytes are valid AtomicU64s.
+        let made = unsafe { std::alloc::alloc_zeroed(layout) }.cast::<BitsPiece>();
+        if made.is_null() {
+            std::alloc::handle_alloc_error(layout);
+        }
+        made
+    }
+
     fn set(&self, block: usize) {
         use std::sync::atomic::Ordering::{AcqRel, Acquire, SeqCst};
         let word = block / 64;
@@ -1678,8 +1692,7 @@ impl Bits {
             return;
         };
         if place.load(Acquire).is_null() {
-            let piece: Box<BitsPiece> = Box::new([const { std::sync::atomic::AtomicU64::new(0) }; Bits::WORDS]);
-            let piece = Box::into_raw(piece);
+            let piece = Bits::new_piece();
             if place.compare_exchange(std::ptr::null_mut(), piece, AcqRel, Acquire).is_err() {
                 // SAFETY: made just now, and another thread's is there.
                 drop(unsafe { Box::from_raw(piece) });
@@ -1701,8 +1714,7 @@ impl Bits {
         let word = block / 64;
         let place = self.0.get(word / Bits::WORDS)?;
         if place.load(Acquire).is_null() {
-            let piece: Box<BitsPiece> = Box::new([const { std::sync::atomic::AtomicU64::new(0) }; Bits::WORDS]);
-            let piece = Box::into_raw(piece);
+            let piece = Bits::new_piece();
             if place.compare_exchange(std::ptr::null_mut(), piece, AcqRel, Acquire).is_err() {
                 // SAFETY: made just now, and another thread's is there.
                 drop(unsafe { Box::from_raw(piece) });
@@ -2493,6 +2505,22 @@ impl Landed {
         (frame as u32 & 0x7fff_ffff) + 1
     }
 
+    /// A zeroed piece, made on the heap directly: `Box::new` of the array
+    /// built it on the stack first, which gave `note` a 256 KiB frame that
+    /// every call probed page by page (`___chkstk_ms`, 2.3% of our CPU in a
+    /// city profile, 2026-11-28).
+    #[cold]
+    #[inline(never)]
+    fn new_piece() -> *mut LandedPiece {
+        let layout = std::alloc::Layout::new::<LandedPiece>();
+        // SAFETY: a non-zero size; all-zero bytes are valid AtomicU32s.
+        let made = unsafe { std::alloc::alloc_zeroed(layout) }.cast::<LandedPiece>();
+        if made.is_null() {
+            std::alloc::handle_alloc_error(layout);
+        }
+        made
+    }
+
     fn note(&self, page: usize, frame: u64) {
         use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed};
         let Some(place) = self.0.get(page / Landed::PAGES) else {
@@ -2500,8 +2528,7 @@ impl Landed {
         };
         let mut piece = place.load(Acquire);
         if piece.is_null() {
-            let made: Box<LandedPiece> = Box::new([const { std::sync::atomic::AtomicU32::new(0) }; Landed::PAGES]);
-            let made = Box::into_raw(made);
+            let made = Landed::new_piece();
             piece = match place.compare_exchange(std::ptr::null_mut(), made, AcqRel, Acquire) {
                 Ok(_) => made,
                 Err(there) => {
