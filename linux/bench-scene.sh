@@ -10,6 +10,10 @@
 #
 # Usage: bench-scene.sh <label> [lines]   (lines: 10 unless given)
 set -u
+# Test runs keep their own saves (a copy of the 2026-11-28 morning state, at
+# the intro), so they start at the same scene whatever the player's own
+# progress (victory-sandbox lets an environment VICTORY_DATA_DIR win).
+export VICTORY_DATA_DIR=${VICTORY_DATA_DIR:-'Z:\victory\state-bench'}
 label=${1:-run}
 lines=${2:-10}
 logs=~/.local/share/victory-sandbox/runtime/logs

@@ -63,6 +63,12 @@ VICTORY_X=1 linux/bench-scene.sh ...  # extra switches come from the environment
 - Tests needing Windows APIs: build `cargo test --release --target x86_64-pc-windows-gnu -p <crate> --lib --no-run`, copy the `.exe` from `target/x86_64-pc-windows-gnu/release/deps/` into `~/.local/share/victory-sandbox/runtime/`, run `cd ~; victory-sandbox exec proton run 'Z:\victory\<name>.exe' <filter> --ignored --nocapture --test-threads 1`.
   - `xmem` test `view_scaling` (victory-hle): Wine view map cost vs view count.
   - `panel` test `a_box_is_painted` with `VICTORY_PANEL_PPM='Z:\victory\logs\panel.ppm'` dumps the HUD; convert to PNG with a small python zlib script and view it.
+- **Test runs use their own saves**: `runtime/state-bench` (a copy of
+  `state-backup-2026-11-28`, at the intro), via `VICTORY_DATA_DIR='Z:\victory\state-bench'`
+  (bench-scene.sh sets it by default; victory-sandbox lets an environment
+  VICTORY_DATA_DIR win since its commit b6287d1). The user plays on
+  `runtime/state` and has moved past the intro (2026-11-28): never run tests
+  on it, never start runs while the user plays.
 - **Sound off for every run we start** (user's request, 2026-11-27): `victory-sandbox run --no-audio`; `bench-scene.sh` does it.
 - `bench-scene.sh` presses Enter every 5 s (`VICTORY_KEYS`), waits for N
   frame lines with ≥100 draws, kills the game, summarizes. The 3D scene
