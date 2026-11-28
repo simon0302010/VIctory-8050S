@@ -41,7 +41,7 @@ Open, by value:
 4. Descriptor tables (State::tables 6.7%, heap pass, view_at, mirror: ~12%
    of ours): already tuned; needs a design change to go further.
 5. Audio decoding ~2-3% of ours. Small.
-Tried, no gain (kept off or dropped): VICTORY_GUARD_HOT=200, lean build
+Tried, no gain (kept off or dropped): skipping alias maps that show their page already (0 such pages in the intro: CopyPageMappings always changes the page), VICTORY_GUARD_HOT=200, lean build
 without diagnostics (feature `bench` exists for such A/Bs), VICTORY_INPLACE_VIEWS=1.
 Test-suite: watch tests holes_are_known_until_the_runtime_tells,
 no_mapping_is_lost_between_askers, what_is_left_alone_is_no_known_hole fail
