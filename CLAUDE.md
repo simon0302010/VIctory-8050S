@@ -5,6 +5,50 @@ to build, run and measure it, everything found so far (with numbers), the
 traps, and the plan. Keep it current: when something is found, measured or
 decided, update the relevant section here **and** the README, then commit.
 
+## 000. RESUME HERE (2026-11-29, ~01:00, end of the long performance session)
+
+State: tree clean, pushed. Installed build = HEAD (diagnostics). Defaults now
+include (Linux): early pipelines, pipeline book, texture pool by free RAM,
+no resident wait, fast realloc, fast clock (fastclock.rs), and from
+victory-sandbox (when /dev/udmabuf exists): VICTORY_UDMABUF=1 +
+VICTORY_PORT_CONSTANTS=1 (port 1's 185 MB graphics heap as one udmabuf).
+Wineserver in the -victory Proton copy carries patches 0001 + 0002.
+
+Measured (intro, 2 runs, all in): first 9 in-world lines 62/71 ms (107-144
+before), median of last 7 54 ms (63-70), longest frame 331-345 ms (800-1,360),
+none over 500 ms (4-7). City (user's 7-min drive, run-1795905615): median 84
+ms, 13% of frames > 100 ms, 10 frames > 500 ms (longest 2.3 s): the city did
+NOT get visibly faster; the machine is throughput-bound there (71% of 16
+hardware threads busy: title code 3.5 threads, ours 3.2, Wine/libc 2.2,
+kernel 1.3). Submit thread no longer saturated (64%).
+
+Open, by value:
+1. Freezes while driving: the whole process goes silent 0.5-1.9 s (no thread
+   logs). Not swap (swap-ins tiny then), not shaders. Tool ready:
+   `linux/perf/catch-stalls.sh <dir>` beside the user's session (ring buffer
+   of CPU samples + context switches with kernel stacks; dumps on a >400 ms
+   frame). Tested on the intro (its 1.4 s load frame = waits on ntsync/timers,
+   i.e. the title waiting for loading). Analysis snippets: see this session's
+   approach (per-100 ms activity bins; wait reasons from context-switch
+   stacks; anon_pipe_read = waiting for wineserver).
+2. Data moved: refresh copies + landing merges (safe_copy/merge/compare,
+   ~25% of our CPU) are memory-bandwidth bound: only less data helps
+   (in-place: private memory as sections, 5b-2/G; not started).
+3. Watching: 1,300-2,400 checks a frame, 60-150 ms CPU across threads; the
+   kernel part is small (3-5 ms), the rest our per-check bookkeeping and
+   ~1,400 protection changes + ~400 guard faults a frame (each an mprotect
+   with a TLB shootdown). Structural.
+4. Descriptor tables (State::tables 6.7%, heap pass, view_at, mirror: ~12%
+   of ours): already tuned; needs a design change to go further.
+5. Audio decoding ~2-3% of ours. Small.
+Tried, no gain (kept off or dropped): VICTORY_GUARD_HOT=200, lean build
+without diagnostics (feature `bench` exists for such A/Bs), VICTORY_INPLACE_VIEWS=1.
+Test-suite: watch tests holes_are_known_until_the_runtime_tells,
+no_mapping_is_lost_between_askers, what_is_left_alone_is_no_known_hole fail
+with and without tonight's changes (pre-existing).
+User preference (2026-11-29): play sessions of 7 min max, game closes
+itself; runs unattended otherwise are fine, long runs OK.
+
 ## 00. PERFORMANCE PLAN (2026-11-28 late; supersedes 0's "next" list)
 
 User's goal: no 1 fps drops while driving, then as many fps as possible,
