@@ -220,7 +220,12 @@ class Exec:
         if mn == 's_endpgm':
             wv.done = True; return
         if mn == 's_barrier':
-            return None if os.environ.get('EMU_NOBARRIER') else 'barrier'
+            if os.environ.get('EMU_NOBARRIER'):
+                return None
+            if os.environ.get('EMU_BARRIER_ONCE'):
+                wv.barriers = getattr(wv, 'barriers', 0) + 1
+                return 'barrier' if wv.barriers == 1 else None
+            return 'barrier'
         if mn == 's_branch':
             self.jump(wv, ops[0]); return
         if mn.startswith('s_cbranch_'):
@@ -320,6 +325,12 @@ class Exec:
                 return struct.unpack_from('<H', m, idx * stride + 2 * c)[0]
             if mn.startswith('buffer_load') and TRACE_LOAD and (ex.waves.index(wv), l) == TRACE_LOAD and at == 24:
                 print(f"  load @{at}[{idx}] pc={insts[wv.pc-1][0]:#x} -> {half(0):#06x} ({h2f(half(0)):.4g}) s56={wv.s[56]}")
+            if mn.startswith('buffer_load') and ok and (name, idx) in LAST:
+                w0, r0, l0 = LAST[(name, idx)]
+                if r0 == ROUND[0] and w0 != ex.waves.index(wv):
+                    SAME.append((ex.waves.index(wv), l, idx, w0, insts[wv.pc-1][0]))
+                if r0 == ROUND[0] and w0 == ex.waves.index(wv) and l0 != l:
+                    LANES.append((w0, l0, l, idx, insts[wv.pc-1][0]))
             if mn == 'buffer_load_format_d16_x':
                 wv.v[dst][l] = half(0) if V_D16_ZERO else (wv.v[dst][l] & 0xFFFF0000) | half(0)
             elif mn == 'buffer_load_format_d16_xyzw':
@@ -330,6 +341,7 @@ class Exec:
                     print(f"  store @{at}[{idx}] pc={insts[wv.pc-1][0]:#x} wave={ex.waves.index(wv)} lane={l} v11={wv.v[11][l]:#x} v18={wv.v[18][l]:#010x} value={wv.v[dst][l]:#010x} ({h2f(wv.v[dst][l]):.4g}) s56={wv.s[56]}")
                 if ok:
                     WRITERS.setdefault((at, idx), []).append((ex.waves.index(wv), l, wv.v[dst][l]))
+                    LAST[(name, idx)] = (ex.waves.index(wv), ROUND[0], l)
                 if ok:
                     hs = [wv.v[dst][l] & 0xFFFF, wv.v[dst][l] >> 16, wv.v[dst + 1][l] & 0xFFFF, wv.v[dst + 1][l] >> 16]
                     for c in range(comps):
@@ -467,13 +479,20 @@ class Exec:
         wv.v[dst] = out
 
 WRITERS = {}
+LAST = {}
+SAME = []
+LANES = []
+ROUND = [0]
 ex = Exec()
 for rnd in range(64):
+    ROUND[0] = rnd
     for wv in ex.waves:
         ex.run_wave(wv)
     if all(w.done for w in ex.waves):
         break
 print("barrier rounds:", rnd + 1)
+print(f"reads of a slot another LANE of the same wave wrote in the same step: {len(LANES)}; first (wave, writer lane, reader lane, slot, pc) {LANES[:6]}")
+print(f"reads of a slot another wave wrote in the same step: {len(SAME)}; first {SAME[:6]}")
 multi = {k: v for k, v in WRITERS.items() if len({(w, l) for w, l, _ in v}) > 1}
 conflict = {k: v for k, v in multi.items() if len({x for _, _, x in v}) > 1}
 print(f"slots written: {len(WRITERS)}; by several threads: {len(multi)}; of them with different values: {len(conflict)}")

@@ -943,6 +943,7 @@ fn face_network_formula_replay() {
     let dir = std::path::PathBuf::from(dir);
     let bytes = std::fs::read(std::path::PathBuf::from(face).join("0aa7934094794dbf.compute.cdxil")).expect("container");
     let shader = super::translate(&bytes).expect("translate");
+    let _ = std::fs::write(dir.join("formula.dxil"), &shader.dxil);
     let list = std::fs::read_to_string(dir.join("slots.txt")).expect("slots.txt");
     let mut places: Vec<(u32, u32, Vec<u32>)> = Vec::new();
     for line in list.lines().filter(|l| !l.trim().is_empty()) {

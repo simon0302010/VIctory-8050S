@@ -454,6 +454,35 @@ bytecode, 7 UAVs); halves in R16G16B16A16_UINT/R16_UINT views, d16 accesses).
    counts (v_bfi mask `s51 << (16*s32)` picks the half); a VICTORY_LOG=debug
    or an IR dump of the translation around 0x620-0x694. Tools:
    TRACE=<at>,<idx> (stores), TRACE_LOAD=<wave>,<lane> (loads), DIV=1.
+   **Later (same evening), all tested on the replay, none changes the
+   result (133 scratch / 151 out halves off the emulator, with
+   VICTORY_F16_NEAREST=1):** translator switches WAVE_WIDE/DEEP_SKIPS/
+   LOCAL/OWN_BITS/FIRSTLANE_OWN/STRICT_JOINS/CUT_WAITS/HOST_WAVE; marking
+   every UAV of barrier programs globallycoherent (typed too; SPIR-V then
+   uses the Vulkan memory model with MakeTexelVisible); one handle per typed
+   UAV descriptor made in the entry block (dxil-spirv otherwise splits a
+   UAV's loads and stores into a restrict NonWritable and a NonReadable
+   variable, since it tracks typed UAVs per handle; with one handle scratch
+   is one read-write variable `_27`); both together. RADV_DEBUG=llvm (likely
+   no LLVM backend). Reverted (no gain). Also learned: vkd3d-proton's
+   "WARP" device is very likely RADV itself, so RADV/WARP agreeing proves
+   nothing. dxil-spirv is built at upstream-src/dxil-spirv-tool/build/
+   (`dxil-spirv x.dxil --glsl --bindless`); the replay test writes
+   `formula.dxil` into the replay dir. Probe that proved the stale read:
+   set scratch half 236308 to 1.0 -> at K=2 half 237636 = -2.0 (reader
+   saw the start value), at K=1 237636 untouched (the read is in step 2)
+   and 236308 = 0x382d (written in step 1). Translated GLSL: barrier at the
+   top of the 12-step for(;;), exit `step+1 == count` (or 4096), stores all
+   inside it. Open: why the step-2 read misses a step-1 write. Next
+   candidates: (1) check the emulator itself once more around that store
+   (pc 0x6cc, thread 0, step 0) by re-deriving the operand/target address by
+   hand from the blob; (2) run the replay with `VICTORY_LOG`/a
+   `VICTORY_REPLAY_DUMP` of the GLSL and simulate the GLSL (spirv-cross is
+   not installed; the GLSL from dxil-spirv is readable) for thread 0 and 644
+   only; (3) try lavapipe (Mesa software Vulkan) as a second device:
+   `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json` for the
+   replay, if installed, to tell driver from translation for real.
+   `linux/check/formula/try.sh VAR=val` replays and counts the diff.
    Single-instruction tests of all its unusual forms pass (valu_tests
    `sdwa_f16_ops_on_the_halves_of_one_register`,
    `f16_inline_inverse_two_pi_and_the_formula_sine`). Wrong values, not stale: suspect Formula (her-only, once a
