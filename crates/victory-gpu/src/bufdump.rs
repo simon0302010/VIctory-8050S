@@ -91,6 +91,15 @@ pub(crate) fn dump(frame: u64) {
         let kind = if n.unordered { "u" } else { "s" };
         let name = format!("frame-{frame}-buf-{hash}-{kind}-{:x}-f{}.bin", n.address, n.format);
         let _ = std::fs::write(folder.join(&name), &bytes);
+        // And what title memory holds now, beside it: a host copy that
+        // differs is one the title wrote after its refresh.
+        let mapped = crate::texture::mapped_bytes(n.address as *const u8, len as usize);
+        if mapped as u64 >= len {
+            let mut cpu = vec![0u8; len as usize];
+            // SAFETY: the range is mapped (just asked); title memory.
+            unsafe { std::ptr::copy_nonoverlapping(n.address as *const u8, cpu.as_mut_ptr(), len as usize) };
+            let _ = std::fs::write(folder.join(name.replace(".bin", "-cpu.bin")), &cpu);
+        }
         tracing::info!(
             frame,
             hash = hash.as_str(),

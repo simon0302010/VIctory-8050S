@@ -858,3 +858,73 @@ fn face_network_vec_mat_mul() {
         assert!(bad.is_empty());
     }
 }
+
+/// The vec-mat-muls' second chunk (constant word 7 = 1): K = 512, the
+/// output holding the first 256's sums already; the program adds k in
+/// [256, 512) to it (as the title runs inputs longer than 256 halves).
+#[test]
+#[ignore = "needs VICTORY_FACE_DIR with the title's containers"]
+fn face_network_vec_mat_mul_second_chunk() {
+    const K: usize = 512;
+    let x: Vec<f32> = (0..K).map(|k| [0.25, -0.5, 0.75, 1.0, -0.25][k % 5]).collect();
+    let pack = |v: &[f32]| -> Vec<u32> { v.chunks(2).map(|p| half_bits(p[0]) | half_bits(*p.get(1).unwrap_or(&0.0)) << 16).collect() };
+    let int = VIEW_INTEGER;
+    let mut cb = [0u32; 64];
+    cb[4] = 1;
+    cb[5] = K as u32;
+    cb[7] = 1;
+    // 3d65925d: N = 16 columns, M[k][n].
+    {
+        const N: usize = 16;
+        let m: Vec<f32> = (0..K * N).map(|i| [1.0, -1.0, 2.0, 0.5, 0.0, -2.0, 1.0][(i * 5 + i / N) % 7]).collect();
+        let first: Vec<f32> = (0..N).map(|n| (0..256).map(|k| x[k] * m[k * N + n]).sum()).collect();
+        let mut cb = cb;
+        cb[6] = N as u32;
+        let (px, pm, pf) = (pack(&x), pack(&m), pack(&first));
+        let views = [
+            View::DataUav(DXGI_FORMAT_R16G16B16A16_UINT, &pf, 8),
+            View::DataUav(DXGI_FORMAT_R16G16B16A16_UINT, &px, 8),
+            View::DataUav(DXGI_FORMAT_R16_UINT, &pm, 2),
+            View::Cbv(&cb),
+        ];
+        let Some(words) = run_face_program("3d65925d7cd4a39a", &views, vec![8 | int, 8 | int, 2 | int, 0], &[], [1, 1, 1]) else {
+            return;
+        };
+        let bad: Vec<_> = (0..N)
+            .filter_map(|n| {
+                let want: f32 = (0..K).map(|k| x[k] * m[k * N + n]).sum();
+                let h = (words[0][n / 2] >> (16 * (n % 2))) as u16;
+                (!halves_near(h, want)).then(|| (n, want, super::valu_tests::f16_to_f32(h)))
+            })
+            .collect();
+        eprintln!("vec-mat-mul second chunk: {} of {N} wrong; {:?}", bad.len(), &bad[..bad.len().min(6)]);
+        assert!(bad.is_empty());
+    }
+    // b22a16a1: 16 rows, M[r][k]; out element r holds its sum in all four halves.
+    {
+        const ROWS: usize = 16;
+        let m: Vec<f32> = (0..ROWS * K).map(|i| [1.0, -1.0, 2.0, 0.5, 0.0, -2.0, 1.0][(i * 7 + i / K) % 7]).collect();
+        let first: Vec<f32> = (0..ROWS).flat_map(|r| [(0..256).map(|k| x[k] * m[r * K + k]).sum::<f32>(); 4]).collect();
+        let mut cb = cb;
+        cb[6] = ROWS as u32;
+        let (px, pm, pf) = (pack(&x), pack(&m), pack(&first));
+        let views = [
+            View::DataUav(DXGI_FORMAT_R16G16B16A16_UINT, &pm, 8),
+            View::DataUav(DXGI_FORMAT_R16G16B16A16_UINT, &px, 8),
+            View::DataUav(DXGI_FORMAT_R16G16B16A16_UINT, &pf, 8),
+            View::Cbv(&cb),
+        ];
+        let Some(words) = run_face_program("b22a16a178976e1b", &views, vec![8 | int, 8 | int, 8 | int, 0], &[], [1, 1, 1]) else {
+            return;
+        };
+        let bad: Vec<_> = (0..ROWS)
+            .filter_map(|r| {
+                let want: f32 = (0..K).map(|k| x[k] * m[r * K + k]).sum();
+                let h = words[2][2 * r] as u16;
+                (!halves_near(h, want)).then(|| (r, want, super::valu_tests::f16_to_f32(h)))
+            })
+            .collect();
+        eprintln!("transpose vec-mat-mul second chunk: {} of {ROWS} wrong; {:?}", bad.len(), &bad[..bad.len().min(6)]);
+        assert!(bad.is_empty());
+    }
+}

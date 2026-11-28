@@ -353,6 +353,42 @@ runs (the stand-in coming alive changes all indoor lighting: check for
 over-bright or blotchy rooms), then commit. A test run was stopped by
 Claude Code for low system memory (game + build); memory was fine after.
 
+**Face animation (2026-11-28 evening).** The face rig is a small neural
+network of the title's compute programs (`CS_*Operation_*`: ZeroOperation
+6a04b371, VecMatMulAligned 7de0f9db, Silu a06ef094, GatherAligned 7a38ed7f,
+AddBroadcast 5e5d98e4, SmallMatMul 0709e835, MatMulAligned f8425d3c,
+SliceCopy 6b176df5, PlaceAdd d4bc6660, Mult 164a8fa9, Add 13c8daa0, Place
+7dfd9a07, Concat e8820cb2, TransposeVecMatMul b22a16a1, Gather aaf7da7a,
+VecMatMul 3d65925d, Clamp 21e30428, Formula 0aa79340 (an interpreter of a
+bytecode, 7 UAVs); halves in R16G16B16A16_UINT/R16_UINT views, d16 accesses).
+1. Zeros everywhere until `VICTORY_D16_TABLES=1` (commit 16258208, now a
+   Linux default + host stride words for dynamic slots). User: other mouths
+   move since.
+2. Tests on RADV (stride_tests `face_network_*`, need
+   `VICTORY_FACE_DIR='Z:\victory\logs\shaders'` + `VICTORY_D16_TABLES=1`,
+   helper `run_face_program` passes the stride table as root SRV): Mult,
+   Add, SiLU, Clamp, TransposeVecMatMul (wave64 DPP/permlanex16 reduction),
+   VecMatMul (LDS tree, threads leaving before barriers), both mat-muls'
+   second chunk: all exact. Not tested: Formula, the aligned mat-muls,
+   gathers, concat, place/slice.
+3. Stale controls (jitter, "some faces glitch"): the title writes the
+   network's per-frame controls (triple-buffered, 13,720 B at 0x1a8939c00 /
+   0x1a8936600 / 0x1a470a000, read by Formula) *after* the submission that
+   reads them. `VICTORY_BUFDUMP` now also writes `-cpu.bin` (title memory at
+   the dump): stale frames always had title memory newer than the host copy.
+   Not the guards (VICTORY_PORT_GUARD=0 still stale), not missed writes
+   (VICTORY_REFRESH_CHECK silent), waits honoured (no forced waits).
+   `VICTORY_ASYNC_SUBMIT=1` (queue/behind.rs, our thread prepares
+   submissions later): host copy == title memory in every dialogue frame.
+   One run 73 ms/frame; checking perf + a red smear on the waitress's head.
+4. Still: protagonist's mouth wide open, distorting the face (user), with
+   async too. Wrong values, not stale: suspect Formula (her-only, once a
+   frame) or an untested op at her sizes. Scripts in the job tmp:
+   shot.sh (captures), stale.py/cmp.py (staleness from bufdumps).
+- Ambient stand-in: E_FAIL after the root signature fix (working tree logs
+  which part fails now: "the stand-in's ..." warnings). bufdump `-cpu.bin`
+  change also uncommitted.
+
 **Other things established that day (keep):**
 - Translator cache: keyed by `victory_shader::TRANSLATOR_VERSION` (now 2);
   **bump it whenever the translator changes**, or old translations are
