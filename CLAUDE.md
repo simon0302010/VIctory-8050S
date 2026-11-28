@@ -381,8 +381,16 @@ bytecode, 7 UAVs); halves in R16G16B16A16_UINT/R16_UINT views, d16 accesses).
    `VICTORY_ASYNC_SUBMIT=1` (queue/behind.rs, our thread prepares
    submissions later): host copy == title memory in every dialogue frame.
    One run 73 ms/frame; checking perf + a red smear on the waitress's head.
+   Made a Linux default (`VICTORY_ASYNC_SUBMIT=1`): 63-65 ms, no smear in 2 runs.
 4. Still: protagonist's mouth wide open, distorting the face (user), with
-   async too. Wrong values, not stale: suspect Formula (her-only, once a
+   async too. **Skipping only Formula 0aa79340 (`VICTORY_SKIP_PIPELINES`) gives
+   her a normal closed mouth** (run shot-noformula): the Formula translation
+   computes wrong values. It translates under VICTORY_STRICT_JOINS (not the
+   silent-zero join). Next: dump its output (which UAV is @0) for NaN/huge
+   values, then instruction tests of its unusual forms (SDWA on integer ops:
+   v_cmp_eq_u16 src0_sel:WORD_1, v_lshrrev_b32 src1_sel:WORD_0 with an SGPR
+   shift, v_cvt_f32_u32 src0_sel:WORD_0; d16_x loads keeping the high half;
+   v_cmpx_ne_u16; the exec juggling of its loops). Wrong values, not stale: suspect Formula (her-only, once a
    frame) or an untested op at her sizes. Scripts in the job tmp:
    shot.sh (captures), stale.py/cmp.py (staleness from bufdumps).
 - Ambient stand-in: E_FAIL after the root signature fix (working tree logs

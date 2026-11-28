@@ -191,7 +191,7 @@ enum Console {
 /// the median frame (linux/bench-scene.sh). `VICTORY_LINUX_DEFAULTS=0` leaves
 /// everything as upstream has it.
 #[cfg(windows)]
-const LINUX_DEFAULTS: [(&str, &str); 11] = [
+const LINUX_DEFAULTS: [(&str, &str); 12] = [
     // Title buffers of 1 MiB or more get copies in the card's memory, whose
     // changes the card itself finds (the compare, which Wine could not make
     // before): snapshots and CPU compares of what shaders wrote, 24 ms and
@@ -227,6 +227,14 @@ const LINUX_DEFAULTS: [(&str, &str); 11] = [
     // expressions (test face_network_elementwise_programs_compute_on_halves
     // passes only with it, 2026-11-28).
     ("VICTORY_D16_TABLES", "1"),
+    // Submissions prepared by a thread of ours, after the title's call
+    // (crate::queue::behind): the title writes the face rig's per-frame
+    // controls after submitting the work that reads them (the console's card
+    // reads memory when it runs); prepared at the call, the card got the
+    // previous contents now and then and faces snapped back (bufdumps with
+    // title memory beside: stale in 5 of 26 frames, none with it). Frame
+    // time 63-65 ms against 63-67 (2026-11-28).
+    ("VICTORY_ASYNC_SUBMIT", "1"),
     ("VICTORY_MAP_THREADS", "1"),
     ("VICTORY_TEXTURE_NO_WAIT", "1"),
 ];
