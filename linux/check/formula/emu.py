@@ -8,6 +8,7 @@ import sys, re, struct, math
 import numpy as np, os
 V_D16_ZERO = os.environ.get('V_D16_ZERO') == '1'
 V_F16_KEEP = os.environ.get('V_F16_KEEP') == '1'
+TRACE_LOAD = tuple(map(int, os.environ['TRACE_LOAD'].split(','))) if os.environ.get('TRACE_LOAD') else None
 TRACE = tuple(map(int, os.environ['TRACE'].split(','))) if os.environ.get('TRACE') else None
 
 prog_path, rdir = sys.argv[1], sys.argv[2]
@@ -57,6 +58,20 @@ def f2u(x):
 
 INLINE_F = {'0.5': 0.5, '-0.5': -0.5, '1.0': 1.0, '-1.0': -1.0, '2.0': 2.0, '-2.0': -2.0,
             '4.0': 4.0, '-4.0': -4.0, '0.15915494': 1 / (2 * math.pi)}
+
+def zkey(x):
+    # -0 orders below +0 (as the hardware's min/max do)
+    return (x, math.copysign(1.0, x))
+
+def fmin(a, b):
+    if math.isnan(a): return b
+    if math.isnan(b): return a
+    return min(a, b, key=zkey)
+
+def fmax(a, b):
+    if math.isnan(a): return b
+    if math.isnan(b): return a
+    return max(a, b, key=zkey)
 
 class Wave:
     def __init__(self, w):
@@ -183,6 +198,11 @@ class Exec:
     def run_wave(self, wv):
         while not wv.done:
             a, mn, opstr = insts[wv.pc]
+            if a == 0x128 and os.environ.get('DIV'):
+                w = ex.waves.index(wv)
+                for l in range(W):
+                    if (w, l) in ((2, 1), (8, 2), (0, 0), (0, 1)):
+                        print(f"  div wave={w} lane={l} v3={wv.v[3][l]} N={wv.v[2][l] & 0xffff} q={wv.v[5][l]} r={wv.v[19][l]} v1={wv.v[1][l]:#010x} v2={wv.v[2][l]:#010x}")
             wv.pc += 1
             r = self.step(wv, mn, opstr)
             if r == 'barrier':
@@ -200,7 +220,7 @@ class Exec:
         if mn == 's_endpgm':
             wv.done = True; return
         if mn == 's_barrier':
-            return 'barrier'
+            return None if os.environ.get('EMU_NOBARRIER') else 'barrier'
         if mn == 's_branch':
             self.jump(wv, ops[0]); return
         if mn.startswith('s_cbranch_'):
@@ -298,6 +318,8 @@ class Exec:
                 if not ok or c >= comps:
                     return 0 if c < 3 else (1 if comps < 4 and ok else 0)
                 return struct.unpack_from('<H', m, idx * stride + 2 * c)[0]
+            if mn.startswith('buffer_load') and TRACE_LOAD and (ex.waves.index(wv), l) == TRACE_LOAD and at == 24:
+                print(f"  load @{at}[{idx}] pc={insts[wv.pc-1][0]:#x} -> {half(0):#06x} ({h2f(half(0)):.4g}) s56={wv.s[56]}")
             if mn == 'buffer_load_format_d16_x':
                 wv.v[dst][l] = half(0) if V_D16_ZERO else (wv.v[dst][l] & 0xFFFF0000) | half(0)
             elif mn == 'buffer_load_format_d16_xyzw':
@@ -305,7 +327,9 @@ class Exec:
                 wv.v[dst + 1][l] = half(2) | half(3) << 16
             elif mn == 'buffer_store_format_d16_xyzw':
                 if ok and TRACE is not None and at == TRACE[0] and idx == TRACE[1]:
-                    print(f"  store @{at}[{idx}] pc={insts[wv.pc-1][0]:#x} wave={ex.waves.index(wv)} lane={l} v11={wv.v[11][l]:#x} v18={wv.v[18][l]:#010x} value={wv.v[dst][l]:#010x} ({h2f(wv.v[dst][l]):.4g})")
+                    print(f"  store @{at}[{idx}] pc={insts[wv.pc-1][0]:#x} wave={ex.waves.index(wv)} lane={l} v11={wv.v[11][l]:#x} v18={wv.v[18][l]:#010x} value={wv.v[dst][l]:#010x} ({h2f(wv.v[dst][l]):.4g}) s56={wv.s[56]}")
+                if ok:
+                    WRITERS.setdefault((at, idx), []).append((ex.waves.index(wv), l, wv.v[dst][l]))
                 if ok:
                     hs = [wv.v[dst][l] & 0xFFFF, wv.v[dst][l] >> 16, wv.v[dst + 1][l] & 0xFFFF, wv.v[dst + 1][l] >> 16]
                     for c in range(comps):
@@ -363,7 +387,7 @@ class Exec:
                 if mn in ('v_add_f16', 'v_sub_f16', 'v_mul_f16', 'v_min_f16', 'v_max_f16'):
                     a = H(1, s0sel); b = H(2, s1sel)
                     x = {'v_add_f16': a + b, 'v_sub_f16': a - b, 'v_mul_f16': a * b,
-                         'v_min_f16': min(a, b), 'v_max_f16': max(a, b)}[mn]
+                         'v_min_f16': fmin(a, b), 'v_max_f16': fmax(a, b)}[mn]
                 elif mn == 'v_fma_f16':
                     a = H(1); b = H(2); c = H(3)
                     x = a * b + c
@@ -442,6 +466,7 @@ class Exec:
             out[l] = r
         wv.v[dst] = out
 
+WRITERS = {}
 ex = Exec()
 for rnd in range(64):
     for wv in ex.waves:
@@ -449,6 +474,11 @@ for rnd in range(64):
     if all(w.done for w in ex.waves):
         break
 print("barrier rounds:", rnd + 1)
+multi = {k: v for k, v in WRITERS.items() if len({(w, l) for w, l, _ in v}) > 1}
+conflict = {k: v for k, v in multi.items() if len({x for _, _, x in v}) > 1}
+print(f"slots written: {len(WRITERS)}; by several threads: {len(multi)}; of them with different values: {len(conflict)}")
+qs = sorted({(w * 64 + l) // 32 for v in WRITERS.values() for w, l, _ in v})
+print("instances (thread // 32) that write:", qs)
 assert all(w.done for w in ex.waves), "a wave did not end"
 
 # --- compare ---

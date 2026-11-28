@@ -429,6 +429,31 @@ bytecode, 7 UAVs); halves in R16G16B16A16_UINT/R16_UINT views, d16 accesses).
    v18 halves), result stored at 0x6cc.. via @24 (s[12:15]); opcodes 3 add,
    4 sub, 5 mul, 6 div (rcp, mul), 7-10 min/max..., 11 sin, 12 cos (1/2pi
    inline consts, verified exact), s_setreg MODE round = harmless.
+   **Narrowed (late 2026-11-28):** the step loop is an outer loop of 12
+   (`s56`, count = blob half 43; barrier at 0x298 at its top). Patch blob
+   half 43 to K (copy blob12.bin, struct.pack_into('<H', b, 86, K)) to run
+   K steps; compare `emu.py` with the replay's result-*.bin. Findings:
+   (a) default f16 rounding is toward zero (host f32tof16); the program
+   sets MODE round = nearest: with `VICTORY_F16_NEAREST=1` K=1 is
+   **bit-exact** (without: 1-ulp-low diffs). Make it a default after a game
+   check. (b) emulator min/max fixed (-0 < +0). (c) At K=2 one diff: thread
+   644 (wave 10 lane 4) reads scratch half 236308 at step 2 (pc 0x66c, the
+   operand loop) and gets the slot's OLD value 0x111f; thread 0 (wave 0
+   lane 0) wrote 0x382d there at step 1 (pc 0x6cc, opcode 3), before the
+   barrier. RADV and WARP agree, so the DXIL itself reads stale: not a
+   cache issue. The barrier has wait+UAV fence (writes_uavs true, mode
+   1|2|8, group_sync 2, no_barrier mesh-only). Emulator without barriers
+   (EMU_NOBARRIER=1) matches far worse, so steps are ordered in general.
+   Next: why that one read is stale. Ideas: the operand index the
+   translation computes (bytes assembled with SDWA from d16_x loads at
+   0x634-0x668: `v_lshrrev_b32 v14, s55, v14 src1_sel:WORD_0`, `v_lshlrev_b32
+   v13, 8, v13`, `v_and_or_b32`), i.e. it may read another slot that
+   happens to hold 0x111f too (check: 0x111f elsewhere in scratch.bin?);
+   the scalar loop counter s32 (per console wave) under the host's
+   per-lane lowering when lanes leave the operand loop at different
+   counts (v_bfi mask `s51 << (16*s32)` picks the half); a VICTORY_LOG=debug
+   or an IR dump of the translation around 0x620-0x694. Tools:
+   TRACE=<at>,<idx> (stores), TRACE_LOAD=<wave>,<lane> (loads), DIV=1.
    Single-instruction tests of all its unusual forms pass (valu_tests
    `sdwa_f16_ops_on_the_halves_of_one_register`,
    `f16_inline_inverse_two_pi_and_the_formula_sine`). Wrong values, not stale: suspect Formula (her-only, once a
