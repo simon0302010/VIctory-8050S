@@ -43,7 +43,12 @@ static SPARES: AtomicUsize = AtomicUsize::new(SPARE);
 /// Asked once a second.
 pub(crate) fn room(memory: Option<[u64; 4]>) {
     if !crate::residency::on() {
-        SPARES.store(spares(memory, crate::host::keep_freed()), Ordering::Relaxed);
+        let limit = spares(memory, crate::host::keep_freed() && ram_to_spare());
+        if SPARES.swap(limit, Ordering::Relaxed) > limit
+            && let Ok(mut pool) = TEXTURES.try_lock()
+        {
+            pool.reclaim(now(), limit, true);
+        }
         return;
     }
     // (`VICTORY_RESIDENCY=1`, codec-d/cool_fox c64fc9b4/e94d277a: fewer
@@ -66,6 +71,18 @@ pub(crate) fn room(memory: Option<[u64; 4]>) {
         };
         pool.reclaim(tick, staging_limit, true);
     }
+}
+
+/// Whether the PC has the memory to keep empty blocks of textures: 8 GiB
+/// available or more (`VICTORY_SPARE_RAM_GB`). On this fork's machine the
+/// card's memory is the PC's (unified), and the card's budget says nothing of
+/// it: driving through the city the pool held 2 GB of empty blocks while
+/// Linux had 3.7-5.6 GB left and swapped 1.4-1.9 GB of the game out
+/// (2026-11-28, bench-city runs).
+fn ram_to_spare() -> bool {
+    static GB: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let gb = *GB.get_or_init(|| std::env::var("VICTORY_SPARE_RAM_GB").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(8));
+    crate::residency::available_physical().is_none_or(|a| a >= gb << 30)
 }
 
 fn spares(memory: Option<[u64; 4]>, keep: bool) -> usize {

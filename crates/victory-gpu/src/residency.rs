@@ -25,6 +25,12 @@ const GIB: u64 = 1 << 30;
 static PRESSURED: AtomicBool = AtomicBool::new(false);
 static HEADROOM: AtomicU64 = AtomicU64::new(u64::MAX);
 
+/// The PC's free physical memory as the system tells it (under Wine: Linux's
+/// available memory), whatever [`on`] says.
+pub(crate) fn available_physical() -> Option<u64> {
+    memory_status().map(|s| s.ullAvailPhys)
+}
+
 fn memory_status() -> Option<MEMORYSTATUSEX> {
     // SAFETY: the API initializes the fields of a correctly sized structure.
     let mut status: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
