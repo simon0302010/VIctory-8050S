@@ -7802,8 +7802,18 @@ impl std::hash::Hasher for AddressHash {
         self.0
     }
     fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.write_usize(usize::from(b));
+        // Eight bytes a step: keys of integer arrays ([u32; 3] descriptor
+        // records) come here as bytes, and one multiply a byte was 8% of
+        // `State::tables` (city profile, 2026-11-28).
+        let mut chunks = bytes.chunks_exact(8);
+        for c in &mut chunks {
+            self.write_u64(u64::from_le_bytes(c.try_into().unwrap_or_default()));
+        }
+        let rest = chunks.remainder();
+        if !rest.is_empty() {
+            let mut last = [0u8; 8];
+            last[..rest.len()].copy_from_slice(rest);
+            self.write_u64(u64::from_le_bytes(last) ^ (rest.len() as u64) << 59);
         }
     }
     fn write_usize(&mut self, n: usize) {

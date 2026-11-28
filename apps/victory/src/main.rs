@@ -4,6 +4,8 @@
 //! the user's cache directory (outside the repository).
 
 #[cfg(all(windows, target_arch = "x86_64"))]
+mod fastclock;
+#[cfg(all(windows, target_arch = "x86_64"))]
 mod fastmem;
 mod census;
 mod inspect;
@@ -306,6 +308,11 @@ fn main() -> Result<()> {
     let defaults = linux_defaults();
     #[cfg(windows)]
     let quirks = vkd3d_quirks();
+    // Our own clock reads without rdtscp's wait (fastclock), under Wine.
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if victory_hle::wine::on() {
+        fastclock::install();
+    }
     victory_core::logging::init("info");
     #[cfg(windows)]
     if !defaults.is_empty() {

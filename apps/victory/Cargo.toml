@@ -21,12 +21,19 @@ clap.workspace = true
 walkdir.workspace = true
 tracing.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+# fastclock: this executable's import table.
+windows-sys = { workspace = true, features = ["Win32_System_LibraryLoader", "Win32_System_Memory"] }
+
 [dev-dependencies]
 tempfile.workspace = true
 
 [features]
 # Debug-level logs and the debugging switches (frame capture, stack dumps,
 # the host debug layer, scripted keys). Off in a plain release build.
+# A lean build that can still be run unattended (scripted keys only), to
+# measure what diagnostics cost: `-p victory --features bench`.
+bench = ["victory-hle/scripted-keys"]
 diagnostics = [
     "victory-core/diagnostics",
     "victory-hle/diagnostics",

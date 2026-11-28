@@ -47,7 +47,11 @@ tempfile.workspace = true
 
 [features]
 # Debugging switches (scripted keys and the like).
+# `VICTORY_KEYS` (scripted input, for unattended runs); on in diagnostics
+# builds, and alone in lean ones (apps/victory `bench`).
+scripted-keys = []
 diagnostics = [
+    "scripted-keys",
     "victory-gpu/diagnostics", "victory-loader/diagnostics", "dep:windows-core",
     "windows/Win32_Media_Audio", "windows/Win32_System_Com",
     "windows/Win32_System_Com_StructuredStorage", "windows/Win32_System_Threading", "windows/Win32_System_Variant",
