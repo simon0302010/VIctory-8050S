@@ -928,3 +928,110 @@ fn face_network_vec_mat_mul_second_chunk() {
         assert!(bad.is_empty());
     }
 }
+
+/// A recorded dispatch of the title's Formula (0aa79340), replayed on the
+/// hardware device and on WARP (`VICTORY_REPLAY_DIR`: `slots.txt`, one line
+/// per table place in order, `<dword> <DXGI format> <file>` with format 0
+/// for the constant buffer; files beside it). Prints where the two
+/// devices' results differ: the same DXIL, so a difference is the host's.
+#[test]
+#[ignore = "needs VICTORY_FACE_DIR and VICTORY_REPLAY_DIR"]
+fn face_network_formula_replay() {
+    let (Some(face), Some(dir)) = (std::env::var_os("VICTORY_FACE_DIR"), std::env::var_os("VICTORY_REPLAY_DIR")) else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    let bytes = std::fs::read(std::path::PathBuf::from(face).join("0aa7934094794dbf.compute.cdxil")).expect("container");
+    let shader = super::translate(&bytes).expect("translate");
+    let list = std::fs::read_to_string(dir.join("slots.txt")).expect("slots.txt");
+    let mut places: Vec<(u32, u32, Vec<u32>)> = Vec::new();
+    for line in list.lines().filter(|l| !l.trim().is_empty()) {
+        let mut f = line.split_whitespace();
+        let at: u32 = f.next().unwrap().parse().unwrap();
+        let format: u32 = f.next().unwrap().parse().unwrap();
+        let data = std::fs::read(dir.join(f.next().unwrap())).expect("slot file");
+        let mut words: Vec<u32> = data.chunks(4).map(|c| {
+            let mut w = [0u8; 4];
+            w[..c.len()].copy_from_slice(c);
+            u32::from_le_bytes(w)
+        }).collect();
+        if format == 0 {
+            words.resize(words.len().max(64), 0);
+        }
+        places.push((at, format, words));
+    }
+    places.sort_by_key(|p| p.0);
+    // Places over the same file are views of one memory: the later ones
+    // alias the first (`slots.txt` names the file).
+    let names: Vec<String> = {
+        let mut lines: Vec<(u32, String)> = list
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| {
+                let f: Vec<&str> = l.split_whitespace().collect();
+                (f[0].parse().unwrap(), f[2].to_owned())
+            })
+            .collect();
+        lines.sort_by_key(|l| l.0);
+        lines.into_iter().map(|l| l.1).collect()
+    };
+    let views: Vec<View> = places
+        .iter()
+        .enumerate()
+        .map(|(i, (_, format, words))| {
+            let first = names.iter().position(|n| *n == names[i]).unwrap();
+            let (dxgi, bytes) = match *format {
+                12 => (DXGI_FORMAT_R16G16B16A16_UINT, 8),
+                57 => (DXGI_FORMAT_R16_UINT, 2),
+                0 => return View::Cbv(words),
+                f => panic!("format {f}"),
+            };
+            if first < i { View::AliasUav(dxgi, bytes, first) } else { View::DataUav(dxgi, words, bytes) }
+        })
+        .collect();
+    let strides: Vec<u32> = places
+        .iter()
+        .map(|(_, f, _)| match f {
+            12 => 8 | VIEW_INTEGER,
+            57 => 2 | VIEW_INTEGER,
+            _ => 0,
+        })
+        .collect();
+    let _one = super::valu_tests::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut results = Vec::new();
+    for (label, warp) in [("hardware", false), ("warp", true)] {
+        let Ok(host) = Host::new(warp) else {
+            eprintln!("no {label} device; skipped");
+            continue;
+        };
+        let (root, pso) = host.compute_pipeline(&shader).unwrap_or_else(|e| panic!("{label}: {e}"));
+        let ud = vec![0u32; shader.user_data_dwords().max(1) as usize];
+        let mut roots = vec![(0, Root::Constants(ud))];
+        if !shader.root_srvs.is_empty() {
+            roots.push((1, Root::View { srv: true, data: strides.clone() }));
+        }
+        let words = host
+            .dispatch(&root, &pso, &Dispatch { roots, views: &views, samplers: &[], groups: [1, 1, 1] })
+            .unwrap_or_else(|e| panic!("{label}: dispatch failed: {e}"));
+        results.push((label, words));
+    }
+    for (i, (at, format, input)) in places.iter().enumerate() {
+        if *format == 0 {
+            continue;
+        }
+        let changed = |w: &[u32]| w.iter().zip(input).filter(|(a, b)| a != b).count();
+        let line: Vec<String> = results.iter().map(|(l, w)| format!("{l}: {} words changed", changed(&w[i]))).collect();
+        let diff = if results.len() == 2 {
+            let (a, b) = (&results[0].1[i], &results[1].1[i]);
+            let d: Vec<usize> = (0..a.len().min(b.len())).filter(|&k| a[k] != b[k]).collect();
+            format!("; devices differ at {} words, first {:?}", d.len(), d.iter().take(6).map(|&k| (k, format!("{:08x}", a[k]), format!("{:08x}", b[k]))).collect::<Vec<_>>())
+        } else {
+            String::new()
+        };
+        eprintln!("place @{at} f{format}: {}{diff}", line.join(", "));
+        if let Some((_, w)) = results.first() {
+            let out: Vec<u8> = w[i].iter().flat_map(|x| x.to_le_bytes()).collect();
+            let _ = std::fs::write(dir.join(format!("result-{at}.bin")), out);
+        }
+    }
+}

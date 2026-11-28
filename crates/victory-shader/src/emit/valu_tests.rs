@@ -2231,3 +2231,30 @@ fn rdna_forms_give_what_the_spelled_out_ones_give() {
         }
     }
 }
+
+/// The Formula interpreter's (0aa79340) half-register arithmetic: SDWA f16
+/// ops on the two halves of one VGPR (`v_add_f16 v0, v1, v1 src0_sel:WORD_1`:
+/// high + low), as the title encodes them, with v1 = (lo 3.0, hi 0.5). The
+/// low half of v0 is checked.
+#[test]
+fn sdwa_f16_ops_on_the_halves_of_one_register() {
+    // (name, word0, sdwa word, expected half)
+    let lo = 3.0f32;
+    let hi = 0.5f32;
+    let cases: [(&str, u32, u32, f32); 6] = [
+        ("v_add_f16 src0_sel:WORD_1", 0x6400_02F9, 0x0605_0601, hi + lo),
+        ("v_sub_f16 src1_sel:WORD_1", 0x6600_02F9, 0x0506_0601, lo - hi),
+        ("v_mul_f16 src0_sel:WORD_1", 0x6A00_02F9, 0x0605_0601, hi * lo),
+        ("v_max_f16 src1_sel:WORD_1", 0x7200_02F9, 0x0506_0601, lo.max(hi)),
+        ("v_min_f16 src1_sel:WORD_1", 0x7400_02F9, 0x0506_0601, lo.min(hi)),
+        ("v_rcp_f16 src0_sel:WORD_1", 0x7E00_A8F9, 0x0005_0601, 1.0 / hi),
+    ];
+    let input = 0x4200 | 0x3800 << 16; // 3.0, 0.5
+    for (name, w0, w1, want) in cases {
+        let shader = build_valu_cs(&[w0, w1]);
+        run_cases(&shader, &[[input, 0, 0, 0]], |backend, _, _, got| {
+            let g = f16_to_f32(got as u16);
+            assert!((g - want).abs() < 1e-3, "{backend} {name}: got {g} ({got:#010x}), want {want}");
+        });
+    }
+}

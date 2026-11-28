@@ -1122,6 +1122,10 @@ pub enum View<'a> {
     /// A typed buffer UAV in this format over these dwords, of elements of
     /// this many bytes.
     DataUav(DXGI_FORMAT, &'a [u32], u32),
+    /// Another typed buffer UAV, in this format of elements of this many
+    /// bytes, over the buffer of the UAV at this earlier view index (two
+    /// views of one memory, as the title has them).
+    AliasUav(DXGI_FORMAT, u32, usize),
     /// A constant buffer of these dwords.
     Cbv(&'a [u32]),
     /// A buffer SRV over these dwords.
@@ -1283,7 +1287,30 @@ impl Host {
             let mut keep = Vec::new();
             // UAVs: (resource, dwords or texture size, readback buffer).
             let mut uavs = Vec::new();
+            // Each view's buffer, by view index (`View::AliasUav`).
+            let mut bufs: Vec<Option<(ID3D12Resource, u32)>> = Vec::new();
             for (i, v) in d.views.iter().enumerate() {
+                bufs.resize(i + 1, None);
+                if let View::AliasUav(format, bytes, of) = *v {
+                    let mut at = views.GetCPUDescriptorHandleForHeapStart();
+                    at.ptr += i * view_size;
+                    let (b, n) = bufs.get(of).cloned().flatten().expect("an earlier UAV to alias");
+                    let desc = D3D12_UNORDERED_ACCESS_VIEW_DESC {
+                        Format: format,
+                        ViewDimension: D3D12_UAV_DIMENSION_BUFFER,
+                        Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
+                            Buffer: D3D12_BUFFER_UAV { NumElements: n * 4 / bytes, ..Default::default() },
+                        },
+                    };
+                    dev.CreateUnorderedAccessView(&b, None, Some(&desc), at);
+                    let rb = make(
+                        D3D12_HEAP_TYPE_READBACK,
+                        &buffer(u64::from(n) * 4, D3D12_RESOURCE_FLAG_NONE),
+                        D3D12_RESOURCE_STATE_COPY_DEST,
+                    )?;
+                    uavs.push((b, None, n, rb));
+                    continue;
+                }
                 let mut at = views.GetCPUDescriptorHandleForHeapStart();
                 at.ptr += i * view_size;
                 match *v {
@@ -1358,6 +1385,7 @@ impl Host {
                         );
                         keep.push(tex);
                     }
+                    View::AliasUav(..) => unreachable!("handled above"),
                     View::RawUav(_) | View::HalfUav(_) | View::TypedUav(..) | View::DataUav(..) => {
                         // (dwords, format, elements, flags)
                         let (n, format, elements, flags) = match *v {
@@ -1409,6 +1437,7 @@ impl Host {
                             },
                         };
                         dev.CreateUnorderedAccessView(&b, None, Some(&desc), at);
+                        bufs[i] = Some((b.clone(), n));
                         let rb = make(
                             D3D12_HEAP_TYPE_READBACK,
                             &buffer(bytes, D3D12_RESOURCE_FLAG_NONE),

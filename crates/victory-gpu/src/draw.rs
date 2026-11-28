@@ -2984,7 +2984,7 @@ impl State {
     /// The stand-in for the indirect light after a dispatch of `p`
     /// (`crate::ambient`). Whether it recorded anything.
     fn ambient(&self, list: &HostList, p: &HostPipeline, role: crate::ambient::Role) -> bool {
-        use crate::ambient::{AIR, DEPTH, LIGHT, RADIANCE, Role, Views};
+        use crate::ambient::{AIR, DEPTH, GLOSS, LIGHT, RADIANCE, Role, Views};
         let Some(t) = p.stages.first().map(|s| s.translated()) else {
             return false;
         };
@@ -3010,11 +3010,19 @@ impl State {
             once!(?role, format = of.Format.0, "no stand-in for the indirect light: another image");
             return false;
         }
+        // The glossy light, R11G11B10_FLOAT of the same size.
+        let gloss = match role {
+            Role::Resolve => entry(ResourceType::Uav, GLOSS)
+                .filter(|(g, _)| g.Format.0 == 26 && (g.Width, g.Height) == (of.Width, of.Height))
+                .map(|(_, view)| view),
+            Role::Radiance | Role::Air => None,
+        };
         crate::ambient::after(list, role, &Views {
             image,
             depth,
             size: [of.Width as u32, of.Height],
             slices: u32::from(of.DepthOrArraySize),
+            gloss,
         })
     }
 
@@ -3484,6 +3492,10 @@ impl State {
         let (Some(host), Some(index)) = (heap.host(), heap.index(handle)) else {
             return;
         };
+        #[cfg(feature = "diagnostics")]
+        if let Some(hash) = BUFDUMP.get() {
+            bufdump_place(hash, u, handle);
+        }
         if let Some(view) = host.mirror(index, handle, true) {
             readable(list, u.kind, &view);
             // Up to date by this draw: not the texture pass's to make.
@@ -3618,15 +3630,10 @@ impl State {
                         readable(list, u.kind, &view);
                     }
                 }
-                for k in selected {
-                    if group.entry(k).is_some() {
-                        continue;
-                    }
-                    let handle = table + u64::from(k) * 32;
-                    if let Some(view) = crate::descriptor::view(handle)
-                        && let Some(kind) = view_kind(&view)
-                    {
-                        readable(list, kind, &view);
+                #[cfg(feature = "diagnostics")]
+                if let Some(hash) = BUFDUMP.get() {
+                    for u in entries.iter() {
+                        bufdump_place(hash, u, table + u64::from(u.table_offset_dwords) * 4);
                     }
                 }
                 let depth = TESTED_DEPTH.get().1;
@@ -3680,6 +3687,12 @@ impl State {
             // used-resource list names (descriptor arrays).
             for k in 0..n {
                 let index = first + k;
+                #[cfg(feature = "diagnostics")]
+                if let Some(hash) = BUFDUMP.get()
+                    && let Some(u) = group.entry(k)
+                {
+                    bufdump_place(hash, u, table + u64::from(k) * 32);
+                }
                 // A view this list has made before: its descriptor copied,
                 // and nothing more if nothing changed in the list since.
                 if list_views
@@ -4908,5 +4921,37 @@ fn dispatch_barrier(list: &HostList) {
         let barrier = D3D12_RESOURCE_BARRIER { Type: D3D12_RESOURCE_BARRIER_TYPE_UAV, ..Default::default() };
         // SAFETY: an open list; no resource named.
         unsafe { list.list.barriers(&[barrier]) };
+    }
+}
+
+/// `VICTORY_BUFDUMP`: a watched program's table place `u` (descriptor at
+/// `handle`): a log line on what it views (the first 64 a run), and a
+/// constant buffer's bytes (`crate::bufdump::note_constants`).
+#[cfg(feature = "diagnostics")]
+fn bufdump_place(hash: u8, u: &UsedResource, handle: u64) {
+    let view = crate::descriptor::view(handle);
+    static SAID: AtomicU64 = AtomicU64::new(0);
+    if SAID.fetch_add(1, Ordering::Relaxed) < 64 {
+        let range = view.as_ref().and_then(crate::descriptor::host::buffer_range);
+        let format = match &view {
+            Some(View::Shader(_, Some(d)) | View::Unordered(_, _, Some(d))) => d[0],
+            _ => 0,
+        };
+        let constant = match &view {
+            Some(View::Constant(a, l)) => Some((format!("{a:#x}"), *l)),
+            _ => None,
+        };
+        tracing::info!(
+            hash,
+            kind = ?u.kind,
+            at = u.table_offset_dwords,
+            range = ?range.map(|(a, l)| (format!("{a:#x}"), l)),
+            ?constant,
+            format,
+            "bufdump: a table place"
+        );
+    }
+    if let Some(View::Constant(address, len)) = view {
+        crate::bufdump::note_constants(hash, u.table_offset_dwords, address, u64::from(len));
     }
 }

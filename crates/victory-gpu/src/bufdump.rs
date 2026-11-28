@@ -218,3 +218,37 @@ fn bucket(v: f32) -> usize {
         _ => 7,
     }
 }
+
+/// A watched program's constant buffer at `address` (table dword `at`): its
+/// bytes as title memory has them now, written at once as
+/// `cb-<hash>-at<at>-<address>-<n>.bin` (the first 8 of each place a run).
+pub(crate) fn note_constants(hash: u8, at: u32, address: u64, len: u64) {
+    static SAVED: Mutex<Vec<(u8, u32, u32)>> = Mutex::new(Vec::new());
+    let Some(folder) = crate::capture::folder() else { return };
+    let len = len.min(64 << 10);
+    if (crate::texture::mapped_bytes(address as *const u8, len as usize) as u64) < len {
+        return;
+    }
+    let n = {
+        let mut saved = SAVED.lock().unwrap_or_else(|e| e.into_inner());
+        let n = match saved.iter_mut().find(|(h, a, _)| (*h, *a) == (hash, at)) {
+            Some(entry) => {
+                entry.2 += 1;
+                entry.2
+            }
+            None => {
+                saved.push((hash, at, 0));
+                0
+            }
+        };
+        if n >= 8 {
+            return;
+        }
+        n
+    };
+    let mut bytes = vec![0u8; len as usize];
+    // SAFETY: mapped (just asked); title memory.
+    unsafe { std::ptr::copy_nonoverlapping(address as *const u8, bytes.as_mut_ptr(), len as usize) };
+    let name = format!("cb-{}-at{at}-{address:x}-{n}.bin", hashes()[hash as usize]);
+    let _ = std::fs::write(folder.join(name), &bytes);
+}
