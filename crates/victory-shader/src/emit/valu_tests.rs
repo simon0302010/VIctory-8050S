@@ -2258,3 +2258,26 @@ fn sdwa_f16_ops_on_the_halves_of_one_register() {
         });
     }
 }
+
+/// The Formula interpreter's sine (0aa79340, opcode 11): the inline constant
+/// 1/(2*pi) (code 248) in f16 instructions is the half 0x3118. With v1 = 1.0:
+/// `v_mul_f16 v0, 0.15915494, v1` = 0.159, and the whole sequence (fraction
+/// of the turn, then `v_sin_f16`) = sin(1).
+#[test]
+fn f16_inline_inverse_two_pi_and_the_formula_sine() {
+    const MUL: u32 = 0x6A00_02F8; // v_mul_f16 v0, 0.15915494, v1
+    const TRUNC: u32 = 0x7E04_BB00; // v_trunc_f16 v2, v0
+    const FMA: [u32; 2] = [0xD74B_0000, 0x8409_F101]; // v_fma_f16 v0, v1, 0.15915494, -v2
+    const SIN: u32 = 0x7E00_C100; // v_sin_f16 v0, v0
+    let one = 0x3C00u32;
+    let shader = build_valu_cs(&[MUL]);
+    run_cases(&shader, &[[one, 0, 0, 0]], |backend, _, _, got| {
+        let g = f16_to_f32(got as u16);
+        assert!((g - 0.15915).abs() < 1e-3, "{backend} mul: got {g} ({got:#010x})");
+    });
+    let shader = build_valu_cs(&[MUL, TRUNC, FMA[0], FMA[1], SIN]);
+    run_cases(&shader, &[[one, 0, 0, 0]], |backend, _, _, got| {
+        let g = f16_to_f32(got as u16);
+        assert!((g - 1f32.sin()).abs() < 4e-3, "{backend} sine: got {g} ({got:#010x}), want {}", 1f32.sin());
+    });
+}
