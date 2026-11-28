@@ -26,8 +26,8 @@
  * every submission and invalidated by every protection change in its range
  * (write watching, guards); the dma-buf is pinned once and is neither. The
  * memfds are learned at mmap() (Wine maps every section view through it):
- * one dup per section, kept for the run (a section Wine frees stays
- * allocated while this probe runs: fine for a probe, not for keeps).
+ * one dup per section of 16 MB or more, kept for the run (such a section
+ * stays allocated after Wine frees it; the title keeps its pools).
  * Anything else falls back to the userptr.
  *
  * Build: cc -O2 -shared -fPIC -o libvictory_userptr.so userptr_shim.c -ldl
@@ -125,10 +125,14 @@ static int is_wine_section(int fd)
     return strncmp(target, "/memfd:wine-mapping", 19) == 0;
 }
 
+/* Sections this big or more are kept (the title's pools, renderer port 1's
+ * 185 MB graphics heap); small ones come and go and would stay allocated. */
+#define SECTION_MIN (16u << 20)
+
 static void note_section(int fd)
 {
     struct stat st;
-    if (fstat(fd, &st) != 0)
+    if (fstat(fd, &st) != 0 || st.st_size < SECTION_MIN || !is_wine_section(fd))
         return;
     lock_sections();
     for (int i = 0; i < section_count; i++)
@@ -162,7 +166,7 @@ void *mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset)
     if (!next)
         next = (mmap_fn)dlsym(RTLD_NEXT, "mmap");
     void *r = next(addr, length, prot, flags, fd, offset);
-    if (r != MAP_FAILED && fd >= 0 && (flags & MAP_SHARED) && udmabuf_on() && is_wine_section(fd))
+    if (r != MAP_FAILED && fd >= 0 && (flags & MAP_SHARED) && udmabuf_on())
         note_section(fd);
     return r;
 }

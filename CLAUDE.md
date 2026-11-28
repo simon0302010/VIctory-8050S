@@ -86,6 +86,25 @@ translator bump (book held only the intro). 6.4 GB swapped after play.
   invalidation on remap; then measure INPLACE=2 (its doc: not with late
   wait; check what that costs now). Expected gain unknown until (a) runs.
 
+### Step 5b results (2026-11-28 night)
+- 5b-1 `VICTORY_INPLACE_VIEWS=1` (inplace.rs place_view: buffers that are one
+  run of a section, placed over our whole view per 64 MB chunk): only 19 MB
+  placed in the intro (5,455 turned down; the one-run ones are mostly the big
+  card buffers), no steady gain. Kept, off.
+- **Port 1 + udmabuf: the win.** VICTORY_PORT_CONSTANTS=1 VICTORY_UDMABUF=1:
+  the 185 MB graphics heap (0x35540000+0xae00000 in the title, copied 15x a
+  frame = 2.8 GB/frame while driving) is one udmabuf. Intro, mean of the last
+  7 frame lines: 58, 54, 63 (defaults run) vs 72, 74 baseline; frames > 100
+  ms 75-92 vs 149-171; no GPU fault, no post-load stall. victory-sandbox sets
+  both by default when /dev/udmabuf exists (env wins). Shim keeps dups only
+  of sections >= 16 MB.
+- Noise: two identical baseline intro runs: medians 70/79; the first ~9
+  in-world lines vary 100-300 ms. Judge by the last 7 lines, >= 2 runs.
+- zsh trap: `env $E` with E="A=1 B=1" does not split in zsh: one variable
+  named A with value "1 B=1". Write the variables out.
+- Still to check: the user's city drive with port 1 + udmabuf (expected the
+  bigger gain there: the region was the biggest copy).
+
 ## 0. RESUME HERE (updated 2026-11-28 night, after the face fix)
 
 Read this section first; sections 6-7d hold the details and history.

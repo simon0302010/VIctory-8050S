@@ -205,13 +205,18 @@ fn place_grouped(device: &ID3D12Device, start: u64, at: u64, bytes: u64) -> Opti
 /// buffers or a title buffer, if [`level`] asks for it and the memory can
 /// be opened; `None` leaves the caller to make a copy, as before.
 pub(crate) fn place_for(start: u64, len: u64, window: bool) -> Option<Placed> {
-    if level() < if window { 1 } else { 2 } {
+    let private = level() >= if window { 1 } else { 2 };
+    if !private && !views_on() {
         return None;
     }
     // View memory: known from the runtime without asking Windows.
-    if cover(start as usize, len as usize) != Cover::None {
-        STATS[4].fetch_add(1, Ordering::Relaxed);
-        return None;
+    match cover(start as usize, len as usize) {
+        Cover::None if private => {}
+        Cover::Run(section, offset) if views_on() => return place_view(start, len, window, section, offset),
+        _ => {
+            STATS[4].fetch_add(1, Ordering::Relaxed);
+            return None;
+        }
     }
     if STATS[1].load(Ordering::Relaxed) + STATS[3].load(Ordering::Relaxed) + len > most() {
         STATS[6].fetch_add(1, Ordering::Relaxed);
@@ -236,6 +241,95 @@ pub(crate) fn place_for(start: u64, len: u64, window: bool) -> Option<Placed> {
             None
         }
     }
+}
+
+/// `VICTORY_INPLACE_VIEWS=1` (off): title buffers and windows that are one
+/// run of one section of the page pool ([`Cover::Run`]) are placed over the
+/// section's pages, through our own view of the whole section ([`beside`]),
+/// which is never guarded nor changed. A heap is opened once per
+/// [`VIEW_CHUNK`] of a section and kept. With the userptr shim's
+/// `VICTORY_UDMABUF=1` each such heap is a dma-buf of the section's pages
+/// (no page walk at every submission, untouched by protection changes; a
+/// userptr there would cost what made `VICTORY_INPLACE=2` slow). When the
+/// title shows other pages there, `title_memory_freeing` lets the buffer go
+/// (`crate::watch::title_memory_changed`).
+fn views_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("VICTORY_INPLACE_VIEWS").is_ok_and(|v| v.trim() == "1"))
+}
+
+/// The piece of a section one heap covers, on a grid of section offsets.
+const VIEW_CHUNK: u64 = 64 << 20;
+
+/// Heaps over our whole views of sections, by section handle and chunk.
+static VIEW_HEAPS: std::sync::Mutex<BTreeMap<(usize, u64), ID3D12Heap>> = std::sync::Mutex::new(BTreeMap::new());
+
+/// Places `[start, start + len)`, one run of `section` from `offset` on, over
+/// the section's pages ([`views_on`]).
+fn place_view(start: u64, len: u64, window: bool, section: usize, offset: u64) -> Option<Placed> {
+    let turned_down = || {
+        STATS[4].fetch_add(1, Ordering::Relaxed);
+        None
+    };
+    if STATS[1].load(Ordering::Relaxed) + STATS[3].load(Ordering::Relaxed) + len > most() {
+        STATS[6].fetch_add(1, Ordering::Relaxed);
+        return None;
+    }
+    let first = offset & !(K64 as u64 - 1);
+    let end = (offset + len.max(1)).next_multiple_of(K64 as u64);
+    let chunk = first / VIEW_CHUNK;
+    if (end - 1) / VIEW_CHUNK != chunk {
+        return turned_down(); // across two heaps
+    }
+    let (bytes, committed) = {
+        let v = views();
+        match v.sections.iter().find(|s| s.0 == section) {
+            Some(&(_, bytes, committed)) => (bytes, committed),
+            None => return turned_down(),
+        }
+    };
+    if !committed {
+        return turned_down();
+    }
+    // Our view of the whole section (made once, kept).
+    let ours = beside(start as usize, len as usize)?;
+    let base = ours - offset as usize;
+    let host = crate::host::host()?;
+    let chunk_start = chunk * VIEW_CHUNK;
+    let chunk_end = (chunk_start + VIEW_CHUNK).min(bytes);
+    let heap = {
+        let mut heaps = VIEW_HEAPS.lock().unwrap_or_else(|e| e.into_inner());
+        match heaps.get(&(section, chunk)) {
+            Some(h) => h.clone(),
+            None => match open(&host.device, From::Part(base + chunk_start as usize, (chunk_end - chunk_start) as usize)) {
+                Ok(h) => {
+                    heaps.insert((section, chunk), h.clone());
+                    h
+                }
+                Err(e) => {
+                    if STATS[5].fetch_add(1, Ordering::Relaxed) < 8 {
+                        tracing::warn!(section = format_args!("{section:#x}"), chunk, error = %e, "a piece of a section not opened in place: a copy instead");
+                    }
+                    return None;
+                }
+            },
+        }
+    };
+    let buffer = match place(&host.device, &heap, first - chunk_start, end - first) {
+        Ok(b) => b,
+        Err(e) => {
+            if STATS[5].fetch_add(1, Ordering::Relaxed) < 8 {
+                tracing::warn!(start = format_args!("{start:#x}"), len, error = %e, "a buffer over a section not placed: a copy instead");
+            }
+            return None;
+        }
+    };
+    // SAFETY: a live buffer.
+    let gpu = unsafe { buffer.GetGPUVirtualAddress() } + (offset - first);
+    let at = if window { 0 } else { 2 };
+    STATS[at].fetch_add(1, Ordering::Relaxed);
+    STATS[at + 1].fetch_add(len, Ordering::Relaxed);
+    Some(Placed { buffer, heap, gpu, bias: offset - first })
 }
 
 /// Something placed elsewhere (`crate::port`) in the same form: counted as
@@ -1378,7 +1472,7 @@ fn real_part(spans: &[(u64, u64, bool)]) -> Vec<String> {
 /// census (on a thread of its own: it asks Windows about every copy) 30
 /// and 150 seconds later.
 pub(crate) fn tick() {
-    if level() > 0 {
+    if level() > 0 || views_on() {
         say();
     }
     if probe_level() == 0 {

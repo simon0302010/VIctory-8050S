@@ -204,6 +204,9 @@ const LINUX_DEFAULTS: [(&str, &str); 14] = [
     // in it. Runs with it had stalls of 0.3-1.3 s a frame after the world
     // loaded (4 of 4), runs without none (2 of 2: worst line 120 ms); once
     // streamed in both run 72-76 ms a frame (2026-11-27).
+    // victory-sandbox sets it to 1 (and the shim's VICTORY_UDMABUF=1) when
+    // /dev/udmabuf is there: the region is then a dma-buf, not a userptr,
+    // with none of the above (intro: 54/58 ms against 72/74, 2026-11-28).
     ("VICTORY_PORT_CONSTANTS", "0"),
     ("VICTORY_PORT_DESCRIPTORS", "1"),
     ("VICTORY_PORT_CBV", "1"),

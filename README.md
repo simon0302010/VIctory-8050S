@@ -69,6 +69,7 @@ more (several runs each: the scene streams, runs differ):
 | Driving through the city (the player's own sessions, 2026-11-28), before the steps below | 80-85 (p90 117-144) | 5 s windows up to 2.2 s a frame: shaders compiled on the spot, swapping |
 | + early pipelines without a pipeline library, pipeline book always on, texture pool sized by free RAM | 76 (p90 105, worst 5 s 169) | one 10-minute drive; drives differ, so a hint, not a proof |
 | + no byte-by-byte heap moves (Wine's ntdll `memcpy`), no wait for new card memory | in-run A/B: mean 73.4 vs 78.4 (no wait vs wait) | the byte loop: 3,549 samples in a 20 s profile, 11-23 after |
+| + **renderer port 1 back on, through udmabuf** (Wine's section pages as a dma-buf instead of a userptr; patched wineserver, `/dev/udmabuf`) | intro, last 7 lines: **54 / 58 / 63** (3 runs) against 72 / 74 | the title's 185 MB graphics heap in place: it was copied 15 times a frame (2.8 GB) while driving; frames over 100 ms about halved; no stall after loading (the userptr version stalled 0.3-1.3 s) |
 
 Where a frame goes now (frame lines, once the world has streamed in: 55-80
 ms, up to 18 fps): the card is busy about 63% of a frame (~35 ms); of the
