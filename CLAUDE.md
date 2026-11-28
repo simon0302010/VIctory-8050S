@@ -390,7 +390,19 @@ bytecode, 7 UAVs); halves in R16G16B16A16_UINT/R16_UINT views, d16 accesses).
    values, then instruction tests of its unusual forms (SDWA on integer ops:
    v_cmp_eq_u16 src0_sel:WORD_1, v_lshrrev_b32 src1_sel:WORD_0 with an SGPR
    shift, v_cvt_f32_u32 src0_sel:WORD_0; d16_x loads keeping the high half;
-   v_cmpx_ne_u16; the exec juggling of its loops). Wrong values, not stale: suspect Formula (her-only, once a
+   v_cmpx_ne_u16; the exec juggling of its loops).
+   Checked since: its inputs are right (bytecode/constants 75a16e000 equal
+   title memory in 47/47 frames; controls fresh with async submit); its
+   s_barrier is lowered with the UAV fence (mode 1|2|8); the SDWA decoder
+   reads S0/S1 (bits 23/31), sel/sext/neg/abs right. Structure: phase 1
+   copies controls into a work array (store via the R16G16B16A16 view at
+   table @0), s_waitcnt_vscnt + s_barrier, phase 2 interprets bytecode
+   (R16 view @48, d16_x loads, opcodes 0-14 by low byte) reading the work
+   array through an R16 view (@24) of the same memory (c6dc../c6dd..) and
+   writing @24/@40. Next: a replay test (all 7 UAVs from a bufdump + the
+   CBV at @56, which bufdump does not capture yet: table CBVs skip
+   `readable`, draw.rs:3623) on RADV vs WARP; if equal, a small CPU emulator
+   of the ~60 instruction kinds it uses as the reference. Wrong values, not stale: suspect Formula (her-only, once a
    frame) or an untested op at her sizes. Scripts in the job tmp:
    shot.sh (captures), stale.py/cmp.py (staleness from bufdumps).
 - Ambient stand-in: E_FAIL after the root signature fix (working tree logs
