@@ -265,6 +265,13 @@ pub(crate) fn mapped(device: &ID3D12Device) -> windows::core::Result<()> {
     if !wait_resident() {
         return Ok(());
     }
+    // A/B-able in one run (`VICTORY_AB=<s>,VICTORY_WAIT_RESIDENT`): the
+    // memory is still made not resident and made resident (no-ops under
+    // vkd3d-proton), only this wait is left out in the phases without it.
+    #[cfg(feature = "diagnostics")]
+    if crate::ab::pick("VICTORY_WAIT_RESIDENT") == Some(false) {
+        return Ok(());
+    }
     let started = std::time::Instant::now();
     let mut aside = ASIDE.lock().unwrap_or_else(|e| e.into_inner());
     // SAFETY: plain object creation; the objects the list names are kept.

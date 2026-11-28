@@ -34,10 +34,24 @@ translator bump (book held only the intro). 6.4 GB swapped after play.
    of frames > 100 ms, longest 956 ms. It ended in a title crash after 12
    min (title code +0x4e9b578 walks a list, object holds garbage pointer
    0x7f000008d70000; first in 40 logs; cause unknown, watch for it).
-3. OPEN: VICTORY_WAIT_RESIDENT=0 (12.7 s of waits in 12 min, longest 176 ms;
+3. DONE: VICTORY_WAIT_RESIDENT=0 Linux default (in-run A/B, scripted run:
+   mean 73.4 vs 78.4 ms, median 76.3 vs 77.3, no GPU fault). Was: VICTORY_WAIT_RESIDENT=0 (12.7 s of waits in 12 min, longest 176 ms;
    mapped() on recording threads per new texture). A/B inconclusive (runs
    closed). Risk: GPU faults. Needs one short run of ours, if the user agrees.
-4. OPEN: guards/tracker locks. Needs a perf profile while the user drives
+4. DONE (as far as it goes without step 5): profile of a city drive: the
+   submitting thread (victory-submit) is the critical path, 85-91% busy:
+   our copies/compares of title memory (by_vectors, safe_copy, ucrtbase
+   memmove) ~35%, kernel ~17% (write-watch pagemap scans, mprotect, TLB
+   shootdowns), RADV ~10% (vk_meta cache_key_equal per copy), QPC (our
+   diagnostics timing) 2-3% (4% on recording threads). Fixed: Wine's
+   ntdll memcpy is a byte loop, used by RtlReAllocateHeap: crate::heap
+   grows in place or copies with ucrtbase's SSE2 memcpy (3,549 -> 11-23
+   samples). VICTORY_GUARD_HOT=200 A/B in the user's session: no change
+   (median 97.7 vs 95.6, p90 141 vs 145): not kept. Audio decoding (XMA/
+   Opus) is ~11% of our CPU even with --no-audio. The rest is the copy
+   machinery itself: step 5. Scripted bench-city runs need the user to walk
+   the player outside (alone it stands in the kitchen): only in-run A/B
+   is comparable there. Was: guards/tracker locks. Needs a perf profile while the user drives
    (`linux/perf/record-play.sh <dir>`, attach only; paranoid -1 was set by the
    user 2026-11-28, resets on reboot), then changes made A/B-able
    (VICTORY_AB) so one user session compares both.

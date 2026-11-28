@@ -66,6 +66,9 @@ more (several runs each: the scene streams, runs differ):
 | + card compare fixed for Wine, `VICTORY_CARD_BUFFERS_MIN_MB=1` | **76-122** (3 runs) | 8-13 fps; one 6 s stall right after the world loads in one run |
 | + renderer port 1 off, thread-locals without std's guard (`fast_local`) | 73-79 (5 runs; means 77-94) | ~13 fps; no stall after loading (with port 1: means 153-356, 0.3-1.3 s frames in 4 of 4 runs) |
 | + constant-buffer fills done on the card (`VICTORY_CARD_STEPS=1`) | **67-70** (streamed-in median, 2 runs; 78-80 before) | ~15 fps; the submitting thread no longer waits for flights (30-38 ms a frame before) |
+| Driving through the city (the player's own sessions, 2026-11-28), before the steps below | 80-85 (p90 117-144) | 5 s windows up to 2.2 s a frame: shaders compiled on the spot, swapping |
+| + early pipelines without a pipeline library, pipeline book always on, texture pool sized by free RAM | 76 (p90 105, worst 5 s 169) | one 10-minute drive; drives differ, so a hint, not a proof |
+| + no byte-by-byte heap moves (Wine's ntdll `memcpy`), no wait for new card memory | in-run A/B: mean 73.4 vs 78.4 (no wait vs wait) | the byte loop: 3,549 samples in a 20 s profile, 11-23 after |
 
 Where a frame goes now (frame lines, once the world has streamed in: 55-80
 ms, up to 18 fps): the card is busy about 63% of a frame (~35 ms); of the
