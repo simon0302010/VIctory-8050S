@@ -191,7 +191,7 @@ enum Console {
 /// the median frame (linux/bench-scene.sh). `VICTORY_LINUX_DEFAULTS=0` leaves
 /// everything as upstream has it.
 #[cfg(windows)]
-const LINUX_DEFAULTS: [(&str, &str); 12] = [
+const LINUX_DEFAULTS: [(&str, &str); 13] = [
     // Title buffers of 1 MiB or more get copies in the card's memory, whose
     // changes the card itself finds (the compare, which Wine could not make
     // before): snapshots and CPU compares of what shaders wrote, 24 ms and
@@ -237,6 +237,12 @@ const LINUX_DEFAULTS: [(&str, &str); 12] = [
     ("VICTORY_ASYNC_SUBMIT", "1"),
     ("VICTORY_MAP_THREADS", "1"),
     ("VICTORY_TEXTURE_NO_WAIT", "1"),
+    // Every pipeline the title creates goes into the book the warm-up
+    // makes them from (pipeline::known): the book held only the intro's
+    // (83,556), so after a change of the translator a drive through the
+    // city compiled 1,711 shaders on the spot, and the worst 5 s of that
+    // session ran at 2.2 s a frame (2026-11-28, run 1795888212).
+    ("VICTORY_PIPELINE_BOOK", "1"),
 ];
 
 /// Sets [`LINUX_DEFAULTS`] that are unset, under Wine; returns those set.

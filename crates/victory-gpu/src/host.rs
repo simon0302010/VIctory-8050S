@@ -9263,6 +9263,35 @@ fn meter_lines(lines: impl FnOnce() + Send + 'static) {
     }
 }
 
+/// The 5-second line of single frames: the longest, the 95th and 99th
+/// percentile and how many took over 50/100/250/500 ms. `gaps` (ms between
+/// presents) is emptied.
+fn frame_gaps(gaps: &mut Vec<f32>) {
+    if gaps.is_empty() {
+        return;
+    }
+    gaps.sort_unstable_by(f32::total_cmp);
+    let n = gaps.len();
+    let at = |q: f64| gaps[((n as f64 * q) as usize).min(n - 1)];
+    let over = |ms: f32| gaps.iter().filter(|&&g| g > ms).count();
+    let total: f32 = gaps.iter().sum();
+    let slow: f32 = gaps.iter().filter(|&&g| g > 100.0).sum();
+    tracing::info!(
+        "single frames: {n}, median {:.1} ms, p95 {:.1}, p99 {:.1}, longest {:.1}; over 50 ms {}, over 100 ms {}, \
+         over 250 ms {}, over 500 ms {}; {:.0}% of the time in frames over 100 ms",
+        at(0.5),
+        at(0.95),
+        at(0.99),
+        gaps[n - 1],
+        over(50.0),
+        over(100.0),
+        over(250.0),
+        over(500.0),
+        100.0 * slow / total.max(1e-3)
+    );
+    gaps.clear();
+}
+
 struct Meter {
     last_present: windows::core::HRESULT,
     since: std::time::Instant,
@@ -9271,6 +9300,11 @@ struct Meter {
     copy_stats_frames: u64,
     drawn: u64,
     logged: std::time::Instant,
+    /// When the last frame was presented, and the time between presents
+    /// (ms) since the last 5-second line: the frame-rate line is an average
+    /// and hides single long frames (a 1 fps hitch inside a 5 s window).
+    presented_at: Option<std::time::Instant>,
+    gaps: Vec<f32>,
     /// The caption the window had, once read.
     caption: Option<Vec<u16>>,
 }
@@ -9286,6 +9320,8 @@ impl Meter {
             copy_stats_frames: 0,
             drawn: crate::draw::drawn(),
             logged: now,
+            presented_at: None,
+            gaps: Vec::with_capacity(512),
             caption: None,
         }
     }
@@ -9320,6 +9356,10 @@ impl Meter {
         {
             self.copy_stats_frames += 1;
         }
+        let now = std::time::Instant::now();
+        if let Some(at) = self.presented_at.replace(now) {
+            self.gaps.push((now - at).as_secs_f32() * 1000.0);
+        }
         let elapsed = self.since.elapsed();
         if elapsed < std::time::Duration::from_secs(1) {
             return;
@@ -9338,6 +9378,7 @@ impl Meter {
         let five = self.logged.elapsed() >= std::time::Duration::from_secs(5);
         if five {
             self.logged = std::time::Instant::now();
+            frame_gaps(&mut self.gaps);
         }
         #[cfg(feature = "diagnostics")]
         let copy_stats_frames = if five { std::mem::take(&mut self.copy_stats_frames) as f64 } else { 0.0 };

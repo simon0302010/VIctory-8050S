@@ -583,7 +583,14 @@ pub(crate) fn pipeline(
 pub(crate) fn save(now: bool) {
     static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
     const SAVE_EVERY: std::time::Duration = std::time::Duration::from_secs(20);
-    let (Some(dir), Some(library)) = (DIR.get(), library()) else { return };
+    let Some(dir) = DIR.get() else { return };
+    let Some(library) = library() else {
+        // No library (vkd3d-proton has none): the early and slow lists are
+        // still kept, or no run starts a pipeline before its first draw
+        // ("title pipelines to start early pipelines=0" in every run).
+        save_lists(dir, now);
+        return;
+    };
     {
         let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
         if !now && last.is_some_and(|t| t.elapsed() < SAVE_EVERY) {
@@ -658,6 +665,35 @@ pub(crate) fn save(now: bool) {
             "host pipeline library saved"
         ),
         Err(e) => tracing::warn!(error = %e, "host pipeline library not saved"),
+    }
+}
+
+/// [`save`] without a library: the early and slow lists alone, when the
+/// early list grew, at most every 20 s (or `now`).
+fn save_lists(dir: &std::path::Path, now: bool) {
+    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    {
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if !now && last.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(20)) {
+            return;
+        }
+        *last = Some(std::time::Instant::now());
+    }
+    if !USED_CHANGED.swap(false, Ordering::Relaxed) {
+        return;
+    }
+    let used: Vec<String> = used().iter().flatten().cloned().collect();
+    let slow: Vec<String> = slow_ones().iter().flatten().map(|(key, ms)| format!("{key} {ms}")).collect();
+    let written = std::fs::create_dir_all(dir)
+        .and_then(|()| write_atomically(&dir.join(SLOW_FILE), slow.join("\n").as_bytes()))
+        .and_then(|()| write_atomically(&dir.join(EARLY_FILE), used.join("\n").as_bytes()));
+    match written {
+        Ok(()) => tracing::info!(
+            early = used.len(),
+            started_early = EARLY.load(Ordering::Relaxed),
+            "early pipeline list saved (no host pipeline library)"
+        ),
+        Err(e) => tracing::warn!(error = %e, "early pipeline list not saved"),
     }
 }
 
