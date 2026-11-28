@@ -324,7 +324,7 @@ fn a_branch_to_fallthrough_keeps_both_values_at_a_join() {
     );
 }
 
-fn f16_to_f32(bits: u16) -> f32 {
+pub(super) fn f16_to_f32(bits: u16) -> f32 {
     let sign = u32::from(bits >> 15) << 31;
     let exp = (bits >> 10) & 0x1F;
     let mant = bits & 0x3FF;

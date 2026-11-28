@@ -536,7 +536,7 @@ fn run_tables(shader: &HostShader, views: &[View], strides: Vec<u32>) -> Vec<(&'
 /// only packs 16-bit results), and through float views convert as halves:
 /// Grand Theft Auto VI's face network keeps its halves in UINT views.
 #[test]
-#[ignore = "needs VICTORY_D16_TABLES=1 (off by default since 2026-11-28)"]
+#[ignore = "needs VICTORY_D16_TABLES=1 (a Linux default of the app; tests read the environment)"]
 fn d16_typed_buffer_accesses_pass_bits_through_integer_views() {
     let shader = build(
         D16_ROUND_TRIP_WAVE32,
@@ -674,4 +674,71 @@ fn face_network_elementwise_programs_compute_on_halves() {
             assert!(bad.is_empty(), "{hash} {label}: the halves' {op} is wrong");
         }
     }
+}
+
+/// Runs the title's face-network program `hash` (`VICTORY_FACE_DIR`, as
+/// above) on the hardware device: its one table at view 0 over `views`,
+/// root constants all 0 but `constants` (by dword). The words of each view.
+fn run_face_program(hash: &str, views: &[View], strides: Vec<u32>, constants: &[(u32, u32)], groups: [u32; 3]) -> Option<Vec<Vec<u32>>> {
+    let dir = std::path::PathBuf::from(std::env::var_os("VICTORY_FACE_DIR")?);
+    let bytes = std::fs::read(dir.join(format!("{hash}.compute.cdxil"))).expect("container");
+    let shader = super::translate(&bytes).expect("translate");
+    eprintln!("{hash}: user data {:?}", shader.user_data);
+    let _one = super::valu_tests::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let Ok(host) = Host::new(false) else {
+        eprintln!("no SM 6.6 hardware device; skipped");
+        return None;
+    };
+    let (root, pso) = host.compute_pipeline(&shader).unwrap_or_else(|e| panic!("{hash}: {e}"));
+    let mut ud = vec![0u32; shader.user_data_dwords().max(1) as usize];
+    for u in &shader.user_data {
+        if u.root == RootType::Constants {
+            ud[u.index as usize] = constants.iter().find(|(d, _)| *d == u.dword).map_or(0, |(_, v)| *v);
+        }
+    }
+    let mut roots = vec![(0, Root::Constants(ud))];
+    if !shader.root_srvs.is_empty() {
+        // The view-stride table, a dword per view.
+        roots.push((1, Root::View { srv: true, data: strides }));
+    }
+    let words = host
+        .dispatch(&root, &pso, &Dispatch { roots, views, samplers: &[], groups })
+        .unwrap_or_else(|e| panic!("{hash}: dispatch failed: {e}"));
+    Some(words)
+}
+
+/// Halves near enough: within 1% or 0.002.
+fn halves_near(got: u16, want: f32) -> bool {
+    let g = super::valu_tests::f16_to_f32(got);
+    (g - want).abs() <= 0.01 * want.abs() + 0.002
+}
+
+/// The title's SiLU of the face network (a06ef094): element `2*c2 + t` of
+/// the view at table dword 8 to element `2*c0 + t` of the one at dword 0,
+/// for `t < 2*c1`, as x / (1 + exp(-max(x, -10))), on R16G16B16A16 halves;
+/// c0..c2 from the constant buffer at dword 16.
+#[test]
+#[ignore = "needs VICTORY_FACE_DIR with the title's containers"]
+fn face_network_silu() {
+    let x: Vec<f32> = (0..256).map(|i| (i as f32 - 128.0) / 16.0).collect();
+    let packed: Vec<u32> = x.chunks(2).map(|p| half_bits(p[0]) | half_bits(p[1]) << 16).collect();
+    let mut cb = [0u32; 64];
+    cb[1] = 32;
+    let views = [
+        View::TypedUav(DXGI_FORMAT_R16G16B16A16_UINT, 64, 8),
+        View::DataUav(DXGI_FORMAT_R16G16B16A16_UINT, &packed, 8),
+        View::Cbv(&cb),
+    ];
+    let Some(words) = run_face_program("a06ef09446bd6e70", &views, vec![8 | VIEW_INTEGER, 8 | VIEW_INTEGER, 0], &[], [1, 1, 1]) else { return };
+    let got = &words[0];
+    let mut bad = vec![];
+    for (i, &v) in x.iter().enumerate() {
+        let want = v / (1.0 + (-v.max(-10.0)).exp());
+        let h = (got[i / 2] >> (16 * (i % 2))) as u16;
+        if !halves_near(h, want) {
+            bad.push((i, v, want, super::valu_tests::f16_to_f32(h)));
+        }
+    }
+    eprintln!("silu: {} of {} wrong; first {:?}", bad.len(), x.len(), &bad[..bad.len().min(8)]);
+    assert!(bad.is_empty());
 }
