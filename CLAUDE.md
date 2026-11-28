@@ -5,9 +5,15 @@ to build, run and measure it, everything found so far (with numbers), the
 traps, and the plan. Keep it current: when something is found, measured or
 decided, update the relevant section here **and** the README, then commit.
 
-## 0. RESUME HERE (written 2026-11-28 late, end of a long session)
+## 0. RESUME HERE (updated 2026-11-28 night, after the face fix)
 
 Read this section first; sections 6-7d hold the details and history.
+
+**Next, in order:** (1) frame-time check of the face fix: 2-3 full runs of
+`linux/bench-scene.sh <label> 40` (ask first; compare medians with the old
+63-67 ms; if slower, the coherent loads of barrier programs are the
+suspect: `VICTORY_GROUP_UAV_COHERENT=0` for an A/B, faces then break);
+(2) glowing eyes (0.2); (3) controller (0.3); (4) frame rate (0.4).
 
 **Hard rules from the user (current):**
 - The user may be **playing right now** on `runtime/state` (their save, past
@@ -15,8 +21,8 @@ Read this section first; sections 6-7d hold the details and history.
   touch `runtime/state`. Test runs use `runtime/state-bench` (copy of the
   morning backup, at the intro) via `VICTORY_DATA_DIR='Z:\victory\state-bench'`;
   `linux/bench-scene.sh` (and everything calling it) sets that by default.
-  Not yet verified by a run: on the next run, check it boots the intro and
-  that `runtime/state` is unchanged.
+  Verified 2026-11-28: `runtime/state` unchanged after a bench run (md5 of
+  all files before/after).
 - Sound off in every run we start (`--no-audio`; bench-scene does it).
 - Commit small and often, push `git push personal HEAD:main`.
 - Call stopgaps workarounds; ask before third-party build scripts or
@@ -24,16 +30,18 @@ Read this section first; sections 6-7d hold the details and history.
 - "title suspended; ending the title" = the game was closed (by the user),
   not focus loss.
 
-**State of the tree:** builds, pushed (face fix `bd51087d`). Installed build in
-the runtime is older than the last few commits (rebuild with
-`victory-sandbox build` before the next game run; building is fine while the
-user plays, running is not).
+**State of the tree:** clean, builds, pushed (`3b241944`). The runtime build
+(20:20) has the face fix; warm-up done for TRANSLATOR_VERSION 3 by the user.
+Building is fine while the user plays, running is not. victory-sandbox
+(local repo, no remote; `0db7a1a`, installed): `victory-sandbox warm` runs
+`victory.exe warm` with the run cache; `exec` sets run's data/cache folders
+unless the environment names others.
 
 **What works now (this session):** heads (8698b5de), face skin no longer
 black/green (b0962534, bake uploads past the card's line), faces of other
 characters animate (16258208, `VICTORY_D16_TABLES=1` default), faces no
 longer snap back (7ff9227a, `VICTORY_ASYNC_SUBMIT=1` default, frame time
-63-65 ms).
+63-65 ms), protagonist's face no longer warped (bd51087d, see 0.1).
 
 ### 0.1 Task 1: the protagonist's face (Formula 0aa79340): FIXED (bd51087d; user confirmed in game 2026-11-28)
 
