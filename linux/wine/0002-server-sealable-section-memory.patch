@@ -1,0 +1,21 @@
+--- a/server/mapping.c
++++ b/server/mapping.c
+@@ -396,9 +396,16 @@
+     int fd;
+ 
+ #if defined(HAVE_MEMFD_CREATE) && defined(MFD_EXEC)
+-    if ((fd = memfd_create( "wine-mapping", MFD_EXEC )) != -1)
++    /* VIctory: sealable, and sealed against shrinking once sized, so that
++     * /dev/udmabuf accepts the memory (the GPU then uses the pages of a
++     * section directly, without a userptr; linux/wine/0002-*.patch). */
++    if ((fd = memfd_create( "wine-mapping", MFD_EXEC | MFD_ALLOW_SEALING )) != -1)
+     {
+-        if (grow_file( fd, size )) return fd;
++        if (grow_file( fd, size ))
++        {
++            fcntl( fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_SEAL );
++            return fd;
++        }
+         close( fd );
+     }
+ #endif
