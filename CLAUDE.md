@@ -5,6 +5,43 @@ to build, run and measure it, everything found so far (with numbers), the
 traps, and the plan. Keep it current: when something is found, measured or
 decided, update the relevant section here **and** the README, then commit.
 
+## 00. PERFORMANCE PLAN (2026-11-28 late; supersedes 0's "next" list)
+
+User's goal: no 1 fps drops while driving, then as many fps as possible,
+using the unified memory. **Launches cost the user play time: measure in the
+user's own sessions** (logs carry everything); dedicated runs of ours only
+when unavoidable, announced, counted. Plan agreed: steps 0-4 now, 5 later
+(user allowed the wineserver patch + /dev/udmabuf in the sandbox for 5).
+
+What the play logs showed (run-1795888212, -1795894342): frame time grows
+with write tracking, not GPU: good 5 s windows (~60 ms) vs bad (~300 ms):
+guard faults 300 -> 650-800/frame, guard + tracker lock waits ~12 -> 100-170
+ms/frame, recording CPU 128 -> 285-370 ms; card idle waiting for the title.
+Worst spikes (2.2 s) = 1,711 shaders translated on the spot after the
+translator bump (book held only the intro). 6.4 GB swapped after play.
+
+0. DONE: `linux/bench-city.sh` (save copy runtime/state-bench-city; 80-300:W
+   drives a pickup), "single frames" 5 s line (p99, over 100/250/500 ms),
+   memory sampler in bench-scene.sh. Bench runs vary: 84/66 ms medians.
+1. DONE (5fd0152c and before): early pipeline list saved without a library
+   (was never written: 0 started early; now ~2,400), VICTORY_PIPELINE_BOOK=1
+   default, Mesa cache 8 GB (victory-sandbox b946290).
+2. DONE: texture pool keeps empty blocks only with >= 8 GB MemAvailable
+   (VICTORY_SPARE_RAM_GB): card memory in use 7.8-8.0 -> 6.9 GB. "Shared"
+   7-7.9 GB is mostly our windows of title memory (4.5 GB): step 5's job.
+   User session run-1795898909 (industrial area, 10 min): median 76 ms
+   (80-85 before), p90 105 (117-144), worst window 169 (263-2,239), but 9%
+   of frames > 100 ms, longest 956 ms. It ended in a title crash after 12
+   min (title code +0x4e9b578 walks a list, object holds garbage pointer
+   0x7f000008d70000; first in 40 logs; cause unknown, watch for it).
+3. OPEN: VICTORY_WAIT_RESIDENT=0 (12.7 s of waits in 12 min, longest 176 ms;
+   mapped() on recording threads per new texture). A/B inconclusive (runs
+   closed). Risk: GPU faults. Needs one short run of ours, if the user agrees.
+4. OPEN: guards/tracker locks. Needs a perf profile while the user drives
+   (`linux/perf/record-play.sh <dir>`, attach only; paranoid -1 was set by the
+   user 2026-11-28, resets on reboot), then changes made A/B-able
+   (VICTORY_AB) so one user session compares both.
+
 ## 0. RESUME HERE (updated 2026-11-28 night, after the face fix)
 
 Read this section first; sections 6-7d hold the details and history.
