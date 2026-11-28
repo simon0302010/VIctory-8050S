@@ -335,6 +335,24 @@ Scripts used: `shot.sh`/`dtg.sh` patterns = `linux/check/faces.sh` with
 `VICTORY_CAPTURE_WORLD_ALSO=300,312,324,336,348` (create the capture dir
 first, or nothing is written).
 
+**Glowing eyes + the stand-in never ran (found 2026-11-28 late, fix
+UNTESTED, uncommitted in the working tree).** Diner close-ups: eyes glow
+blue-white, iris lost; the albedo G-buffer has the iris. The glow is in
+`CS_ScreenProbes_TemporalResolve`'s (34fb51b8) UAV at table (1,192), a
+1280x720 R11G11B10 glossy-light image: sky light indoors without rays.
+Not the cause: the six EYE_RETROREFLECTION lighting shaders (skipped: still
+glowing), `CS_ScreenProbe_RayMiss` b48d48f8 (skipped: still glowing).
+And: **every run logs `no stand-in for the indirect light
+error=E_INVALIDARG`**: `ambient.rs` root signature (from 7426b197) had 12
+constants and no u3, the shader 15 and u3. So `VICTORY_AMBIENT=1` has done
+nothing on this fork (also why `VICTORY_AMBIENT=0` changed nothing). Working
+tree: root signature fixed (15 constants, Uav(3)) + new `clear_gloss` pass
+bounding (1,192) by `VICTORY_AMBIENT_GLOSS` (2) x the light around. Next:
+build, check the log has no "no stand-in", compare interiors/eyes over 3+
+runs (the stand-in coming alive changes all indoor lighting: check for
+over-bright or blotchy rooms), then commit. A test run was stopped by
+Claude Code for low system memory (game + build); memory was fine after.
+
 **Other things established that day (keep):**
 - Translator cache: keyed by `victory_shader::TRANSLATOR_VERSION` (now 2);
   **bump it whenever the translator changes**, or old translations are
