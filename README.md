@@ -133,7 +133,7 @@ What was found on the way, measured:
   programs globally coherent, and victory gives vkd3d-proton a quirks file
   (`LEGACY_MEMORY_MODEL_COHERENT_IMAGES`) so they get coherent loads.
   Replayed from a captured frame, the outputs now match a CPU emulation of
-  the console code exactly (151 of 278 values were off). Game check pending.
+  the console code exactly (151 of 278 values were off); faces right in game.
 - **Indirect light**: with ray tracing off, rooms and faces had only direct
   light; `VICTORY_AMBIENT=1` (the stand-in estimated from the frame) is a
   Linux default now.

@@ -35,7 +35,7 @@ characters animate (16258208, `VICTORY_D16_TABLES=1` default), faces no
 longer snap back (7ff9227a, `VICTORY_ASYNC_SUBMIT=1` default, frame time
 63-65 ms).
 
-### 0.1 Task 1: the protagonist's face (Formula 0aa79340): FIXED in the replay (bd51087d), game check pending
+### 0.1 Task 1: the protagonist's face (Formula 0aa79340): FIXED (bd51087d; user confirmed in game 2026-11-28)
 
 Symptom was: her mouth wide open, face warped ("zombie"), some other
 characters too. Skipping only `0aa7934094794dbf` gave a closed mouth.
@@ -74,8 +74,10 @@ the reads gave out == emulator.
   `VICTORY_D16_TABLES=1`) and `stub_pipeline_is_created` (vkd3d does not
   check DXIL hashes) predate this and are unrelated.
 
-**Next (needs the user, not while they play):** `victory-sandbox build`,
-then the warm-up, then faces over 3+ runs on state-bench (diner close-up at
+**Done:** build, warm-up, game run on state-bench (log shows the quirks file;
+`runtime/state` unchanged). Still to measure: frame time over 3+ full runs
+(the one test run was closed after 7 frame lines, median 112 ms, too short to
+judge). Was: faces over 3+ runs on state-bench (diner close-up at
 world+300..340, `linux/check/formula/shot.sh`). Check the log for "vkd3d-proton
 shader quirks" and the frame time: coherent loads in barrier programs may
 cost a little.
