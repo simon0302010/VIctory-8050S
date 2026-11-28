@@ -1,0 +1,8 @@
+0 12 scratch.bin
+8 12 blob.bin
+16 12 blob.bin
+24 57 scratch.bin
+32 12 controls.bin
+40 57 out.bin
+48 57 blob.bin
+56 0 cb.bin

@@ -402,7 +402,36 @@ bytecode, 7 UAVs); halves in R16G16B16A16_UINT/R16_UINT views, d16 accesses).
    writing @24/@40. Next: a replay test (all 7 UAVs from a bufdump + the
    CBV at @56, which bufdump does not capture yet: table CBVs skip
    `readable`, draw.rs:3623) on RADV vs WARP; if equal, a small CPU emulator
-   of the ~60 instruction kinds it uses as the reference. Wrong values, not stale: suspect Formula (her-only, once a
+   of the ~60 instruction kinds it uses as the reference.
+   **Done (commit after dc00be2c):** bufdump now logs "a table place" lines
+   and writes `cb-<hash>-at<dword>-<addr>-<n>.bin` (hook in the fresh-table
+   loop, draw.rs `bufdump_place`). Layout: @0 f12 and @24 f57 = the 24 MB
+   scratch (c6ed30000), @8/@16 f12 and @48 f57 = the 7,856 B blob
+   (758bce000), @32 f12 = controls, @40 f57 = 1 MB out (c6ec30000), @56 CBV
+   32 B (`0,0,c2,0, 5,c5,0,0`, four setups a frame: c2 in 0x14/0x64/0x8c).
+   Replay test `face_network_formula_replay` (`VICTORY_REPLAY_DIR`, files +
+   slots.txt, test host `View::AliasUav` for views of one buffer): **RADV
+   and WARP agree word for word** -> the translation, not the driver.
+   Emulator `linux/check/formula/emu.py <.s> <replay dir>` (wave64, exec
+   masks, SDWA, d16; numpy halves): differs from the translation in 190 of
+   278 out halves and 229 scratch halves; translation writes inf, -pi/2,
+   -pi, -3pi/2 where the emulator has ~0.1-0.27. Emulator variants
+   (V_D16_ZERO, V_F16_KEEP) change nothing. TRACE=<at>,<element> prints the
+   stores to one element: scratch half 236384 is written by wave 2 lane 1
+   (opcode 10 max, 0) then wave 8 lane 2 (opcode 3 add, 0.2234): two
+   threads, one slot -> either an emulator address bug (the thread's base
+   comes from an approximate-float division at 0x74-0x120: check it), or
+   the formula's threads depend on each other's writes in an order the
+   console's timing gives (then the translation needs that order).
+   Interpreter: per thread `s57` steps over its bytecode (@48, 8-byte
+   aligned records, opcode = low byte, arity table 0-14), operands fetched
+   in a per-lane loop with a scalar counter s32 (0x620-0x694, v_bfi into
+   v18 halves), result stored at 0x6cc.. via @24 (s[12:15]); opcodes 3 add,
+   4 sub, 5 mul, 6 div (rcp, mul), 7-10 min/max..., 11 sin, 12 cos (1/2pi
+   inline consts, verified exact), s_setreg MODE round = harmless.
+   Single-instruction tests of all its unusual forms pass (valu_tests
+   `sdwa_f16_ops_on_the_halves_of_one_register`,
+   `f16_inline_inverse_two_pi_and_the_formula_sine`). Wrong values, not stale: suspect Formula (her-only, once a
    frame) or an untested op at her sizes. Scripts in the job tmp:
    shot.sh (captures), stale.py/cmp.py (staleness from bufdumps).
 - Ambient stand-in: E_FAIL after the root signature fix (working tree logs
