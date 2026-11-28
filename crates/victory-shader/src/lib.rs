@@ -28,7 +28,9 @@ pub mod structure;
 /// how many came out different: if any did, the bump was due.
 // 2: from 1162d38f (11-26) to d583dc23 (11-28) it stayed 1, and runs served
 // translations of whatever older build first met a shader (CLAUDE.md 7c).
-pub const TRANSLATOR_VERSION: u32 = 2;
+// 3: typed UAVs of programs with group barriers are globally coherent, one handle per
+// descriptor (the Formula's stale reads, CLAUDE.md 0.1).
+pub const TRANSLATOR_VERSION: u32 = 3;
 
 pub use dxbc::{Container, FourCC, Part};
 pub use dxil::{DxilProgram, ShaderKind, XboxExtras};

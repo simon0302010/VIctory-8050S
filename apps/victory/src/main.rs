@@ -256,13 +256,49 @@ fn linux_defaults() -> Vec<&'static str> {
     set
 }
 
+/// Under Wine: a vkd3d-proton shader quirks file (`VKD3D_SHADER_QUIRKS`, unless set)
+/// that gives every shader declaring globally coherent images the GLSL memory model with
+/// `Coherent` images (`LEGACY_MEMORY_MODEL_COHERENT_IMAGES`). The translator declares the
+/// typed UAVs of programs with group barriers globally coherent (`victory-shader`
+/// `group_uav_coherent`): with the Vulkan memory model RADV left their loads non-coherent
+/// in WGP mode and waves read stale L0 lines of what other waves wrote before a barrier
+/// (the face rig's Formula, CLAUDE.md 0.1). Returns the file, or why not.
+#[cfg(windows)]
+fn vkd3d_quirks() -> Option<std::result::Result<std::path::PathBuf, String>> {
+    if !victory_hle::wine::on()
+        || std::env::var("VICTORY_LINUX_DEFAULTS").is_ok_and(|v| v.trim() == "0")
+        || std::env::var("VICTORY_GROUP_UAV_COHERENT").is_ok_and(|v| v.trim() == "0")
+        || std::env::var_os("VKD3D_SHADER_QUIRKS").is_some()
+    {
+        return None;
+    }
+    let made = (|| {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let file = exe.parent().ok_or("no folder")?.join("vkd3d-quirks.txt");
+        std::fs::write(&file, "0000000000000000-ffffffffffffffff LEGACY_MEMORY_MODEL_COHERENT_IMAGES\n")
+            .map_err(|e| e.to_string())?;
+        // SAFETY: the first thing `main` does, before any other thread.
+        unsafe { std::env::set_var("VKD3D_SHADER_QUIRKS", &file) };
+        Ok(file)
+    })();
+    Some(made)
+}
+
 fn main() -> Result<()> {
     #[cfg(windows)]
     let defaults = linux_defaults();
+    #[cfg(windows)]
+    let quirks = vkd3d_quirks();
     victory_core::logging::init("info");
     #[cfg(windows)]
     if !defaults.is_empty() {
         tracing::info!(switches = ?defaults, "this fork's Linux defaults (VICTORY_LINUX_DEFAULTS=0: none)");
+    }
+    #[cfg(windows)]
+    match quirks {
+        Some(Ok(file)) => tracing::info!(file = %file.display(), "vkd3d-proton shader quirks: coherent images for programs with group barriers"),
+        Some(Err(why)) => tracing::warn!(why, "no vkd3d-proton shader quirks file: programs with group barriers may read stale data"),
+        None => {}
     }
     // The audio recorder `run` starts for `VICTORY_AUDIO_CAPTURE`.
     #[cfg(all(windows, feature = "diagnostics"))]

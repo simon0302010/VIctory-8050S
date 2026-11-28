@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # try.sh VAR=val ...: replay the Formula with these translator switches, count halves differing from the emulator reference
 R=~/.local/share/victory-sandbox/runtime/logs/replay
-(cd ~; env "$@" VICTORY_F16_NEAREST=1 VICTORY_D16_TABLES=1 VICTORY_FACE_DIR='Z:\victory\logs\shaders' VICTORY_REPLAY_DIR='Z:\victory\logs\replay' timeout 300 victory-sandbox exec proton run 'Z:\victory\shader-tests.exe' formula_replay --ignored --nocapture --test-threads 1 >/dev/null 2>&1)
+(cd ~; env VKD3D_SHADER_QUIRKS='Z:\victory\vkd3d-quirks.txt' "$@" VICTORY_F16_NEAREST=1 VICTORY_D16_TABLES=1 VICTORY_FACE_DIR='Z:\victory\logs\shaders' VICTORY_REPLAY_DIR='Z:\victory\logs\replay' timeout 300 victory-sandbox exec proton run 'Z:\victory\shader-tests.exe' formula_replay --ignored --nocapture --test-threads 1 >/dev/null 2>&1)
 python3 -I - "$R" "$*" <<'PY'
 import sys
 d,label=sys.argv[1],sys.argv[2]

@@ -314,6 +314,10 @@ struct Lower<'a> {
     tail: Vec<Option<usize>>,
     /// The program writes UAVs: barriers fence them too.
     writes_uavs: bool,
+    /// The program writes UAVs and has group barriers: threads read what
+    /// other threads of the group wrote before a barrier ([`Lower::handle`]
+    /// makes its typed UAVs globally coherent).
+    group_uavs: bool,
     /// src0 of the current instruction as DPP fetched it.
     src0: Option<V>,
     /// Compute code that reads other lanes: thread ids follow the host
@@ -1483,6 +1487,15 @@ pub(super) fn with_local_waves<R>(f: impl FnOnce() -> R) -> R {
     r
 }
 
+/// Whether the typed UAVs of programs with group barriers are globally coherent, with one
+/// handle per descriptor ([`Lower::handle`]); `VICTORY_GROUP_UAV_COHERENT=0`: as before
+/// (on RADV such programs may read stale data other waves wrote). Part of the translation:
+/// the shader cache keys on it.
+fn group_uav_coherent() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_GROUP_UAV_COHERENT").is_none_or(|v| v != "0"))
+}
+
 /// `VICTORY_F16_NEAREST=1`: the results of 16-bit float operations (`v_add_f16`,
 /// `v_mul_f16`, `v_cvt_f16_f32` ...) are rounded to nearest as the console rounds them
 /// ([`Lower::f16_nearest`]) instead of as the host's `f32tof16` does (toward zero on NVIDIA:
@@ -2094,6 +2107,9 @@ impl<'a> Lower<'a> {
             rpo: vec![usize::MAX; p.blocks.len()],
             tail: vec![None; p.blocks.len()],
             writes_uavs,
+            group_uavs: writes_uavs
+                && group_uav_coherent()
+                && insts().any(|i| i.name() == "s_barrier"),
             src0: None,
             console_lanes,
             split_lds,
@@ -7878,11 +7894,62 @@ impl<'a> Lower<'a> {
                 if let Some(&h) = self.handles.get(&key) {
                     return Ok(h);
                 }
-                let index = self.heap_index(*load, *first, sampler)?;
-                let (index, bounded) = self.raw_twin(src, index, sampler, props);
                 // A waterfall loop's load at the first lane's offset reads
                 // each lane's own entry (see `resource::Waterfall`).
                 let per_lane = self.x.res.waterfall.loads.contains(load);
+                // A typed UAV of a program whose threads exchange data
+                // through UAVs across group barriers: globally coherent, and
+                // one handle for every access to the descriptor, made where
+                // the descriptor is loaded (which dominates them all).
+                //
+                // Why (CLAUDE.md 0.1): RADV runs compute in WGP mode, where
+                // the two CUs of a group each have their own L0 cache, but
+                // does not make texel reads coherent for a workgroup-scope
+                // visibility (the Vulkan memory model vkd3d-proton uses):
+                // no `glc` on the loads and no `buffer_gl0_inv` at the
+                // barrier, so a wave read what another wave wrote before the
+                // barrier from a stale L0 line. The face rig's Formula
+                // (0aa7934094794dbf) went wrong that way (the protagonist's
+                // warped face). Globally coherent images make vkd3d-proton
+                // (with the quirk victory sets, `vkd3d_quirks`) use the
+                // GLSL memory model with `Coherent` images: coherent loads.
+                // And a handle only read would be NonWritable to the host's
+                // DXIL converter (it tracks typed UAVs per handle), which
+                // lets the driver move such reads freely.
+                let shared_uav = !sampler
+                    && props.0 & 0x1000 != 0
+                    && !matches!(props.0 & 0xff, 11 | 12)
+                    && !per_lane
+                    && self.group_uavs;
+                let props = if shared_uav { (props.0 | 0x4000, props.1) } else { props };
+                if shared_uav {
+                    let shared = (usize::MAX, *load, *first, sampler, props);
+                    if let Some(&h) = self.handles.get(&shared) {
+                        return Ok(h);
+                    }
+                    // Where: the end of the loading block if it is done, or
+                    // here if this is still its first host block (straight
+                    // code that dominates the rest of it).
+                    let at = if load.0 != self.cur_ir {
+                        self.tail[load.0]
+                    } else {
+                        Some(self.cur).filter(|&c| self.block[load.0] == Some(c))
+                    };
+                    if let Some(at) = at {
+                        let cur = self.cur;
+                        self.cur = at;
+                        let made = self.heap_index(*load, *first, sampler).map(|index| {
+                            let (index, bounded) = self.raw_twin(src, index, sampler, props);
+                            self.s.heap_handle_at(at, index, sampler, false, props, bounded)
+                        });
+                        self.cur = cur;
+                        let h = made?;
+                        self.handles.insert(shared, h);
+                        return Ok(h);
+                    }
+                }
+                let index = self.heap_index(*load, *first, sampler)?;
+                let (index, bounded) = self.raw_twin(src, index, sampler, props);
                 let h = self
                     .s
                     .heap_handle_at(self.cur, index, sampler, per_lane, props, bounded);
