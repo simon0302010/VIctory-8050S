@@ -360,6 +360,46 @@ fn cut(this: This, wait: ValueWait) {
     }
 }
 
+/// After a copy at its place in list `this` (`VICTORY_PLACED_CUT=1`, off):
+/// the host list so far is closed and kept as a part without waits, as at a
+/// wait for a memory value ([`cut`]), and the title's calls go on in a new
+/// one. A fill of constants behind the copy that reads its bytes could not be
+/// done on the card in front of the submission's lists, and the submitting
+/// thread waited for the flights in the air: 0.4 times a frame, 8 ms a frame
+/// in the opening (runs thinw6, po1, po2, 2026-11-29); with the fill in a
+/// list of its own the submission is cut behind the copy's list
+/// (`VICTORY_PLACED_ORDER=1`, `card_steps::cut_for`).
+#[cfg(windows)]
+fn cut_after_placed(this: This) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("VICTORY_PLACED_CUT").is_some_and(|v| v == "1")) || this.is_null() {
+        return;
+    }
+    // SAFETY: the title passes one of our lists; a list is recorded by one
+    // thread at a time and is not submitted while it records.
+    let list = unsafe { &mut *this.cast_mut().cast::<List>() };
+    let Some(current) = list.host.as_ref() else {
+        return;
+    };
+    if current.untouched() {
+        return;
+    }
+    let Some(fresh) = fresh_list() else {
+        return;
+    };
+    current.close();
+    if let Some(done) = list.host.replace(fresh) {
+        let waits = std::mem::take(&mut list.gate);
+        list.earlier.push(Part { waits, host: done });
+    }
+    if let Some(host) = list.host.as_ref() {
+        list.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .replay(host);
+    }
+}
+
 /// Whether list `this` recorded a wait for a memory value (with waits cut
 /// into lists).
 #[cfg(windows)]
@@ -865,6 +905,7 @@ fn buffer_copy(this: This, list: &crate::host::HostList, to: *mut u8, from: *con
     }
     if list.place_copy(to as usize, from as usize, len) {
         with_state(this, |_, state| state.copied());
+        cut_after_placed(this);
     } else {
         list.defer_copy(to, from, len);
     }
@@ -1459,6 +1500,7 @@ extern "system" fn copy_memory(this: This, dst: u64, src: u64, len: u64, _flags:
         let len = len as usize;
         if list.place_copy(dst as usize, src as usize, len) {
             with_state(this, |_, state| state.copied());
+            cut_after_placed(this);
             return;
         }
         list.defer(move || {
