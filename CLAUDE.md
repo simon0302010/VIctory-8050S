@@ -46,6 +46,11 @@ How it was found (method worth reusing):
   ~3-5, then the title (fence polled). Some frames wait for a big list's
   translation tail. Submit thread has ~7 ms idle a frame; waits for helpers
   4 ms and the heaps' records 3 ms.
+- **User's city drive with these defaults** (run-1795961861, 7 min, sound on,
+  perf in perfcity at +5 min): frame-line median 63.5 ms (p90 73.5) against
+  84.5 (run-1795905615) and 76.1 (run-1795898909); single frames over 100 ms
+  6.0% (13.1%, 8.5%); over 500 ms 4 (10, 10), two of them while loading, one
+  1.7 s stall 5 s before the close. No errors.
 - Next ideas: landing latency (fetch on the copy queue, landing jobs), our
   compares on the card (2.9 ms), the user's city session to confirm.
 
