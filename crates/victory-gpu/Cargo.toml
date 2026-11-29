@@ -26,6 +26,10 @@ tempfile.workspace = true
 [features]
 # Debugging switches (frame capture, the host debug layer, per-draw data).
 diagnostics = []
+# List calls timed by part (`VICTORY_MARKS=1`): with diagnostics. A mark is a
+# call several times a view, 2% of the threads that translate list calls even
+# when the switch is off, so builds without this feature have none.
+marks = ["diagnostics"]
 
 [lints]
 workspace = true

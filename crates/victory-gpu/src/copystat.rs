@@ -1239,8 +1239,16 @@ pub(crate) fn call_begins(started: std::time::Instant, at: &'static std::panic::
 
 /// The part of the list call under way since its last mark (or its start)
 /// was `label`.
-#[inline]
+#[inline(always)]
 pub(crate) fn mark(label: &'static str) {
+    #[cfg(feature = "marks")]
+    mark_now(label);
+    #[cfg(not(feature = "marks"))]
+    let _ = label;
+}
+
+#[cfg(feature = "marks")]
+fn mark_now(label: &'static str) {
     if !marks_on() {
         return;
     }

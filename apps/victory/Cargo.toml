@@ -34,6 +34,8 @@ tempfile.workspace = true
 # A lean build that can still be run unattended (scripted keys only), to
 # measure what diagnostics cost: `-p victory --features bench`.
 bench = ["victory-hle/scripted-keys"]
+# Diagnostics and the list calls' marks (`VICTORY_MARKS=1`).
+marks = ["diagnostics", "victory-hle/marks"]
 diagnostics = [
     "victory-core/diagnostics",
     "victory-hle/diagnostics",
