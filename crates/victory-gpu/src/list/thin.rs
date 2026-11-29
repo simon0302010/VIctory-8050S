@@ -59,13 +59,20 @@ pub(crate) fn wanted() -> bool {
 }
 
 /// What a title list keeps: the recording being written and the words of it
-/// not handed over yet.
+/// not handed over yet; with big lists cut into pieces ([`split`]), the pieces
+/// before it and what the title has set so far.
 #[derive(Default)]
 pub(super) struct Front {
     recording: Option<Arc<Recording>>,
+    /// The closed pieces before `recording`, in order.
+    pieces: Vec<Arc<Recording>>,
     words: Vec<u64>,
     closed: bool,
     submitted: bool,
+    kind: u32,
+    /// Draws and dispatches in the piece being written.
+    draws: u32,
+    image: Image,
 }
 
 impl Drop for Front {
@@ -78,10 +85,14 @@ impl Front {
     /// Lets go of the recording there is: one never submitted is not run any
     /// further.
     fn leave(&mut self) {
+        let pieces = std::mem::take(&mut self.pieces);
         if let Some(recording) = self.recording.take()
             && !self.submitted
         {
             recording.abandoned.store(true, Release);
+            for piece in &pieces {
+                piece.abandoned.store(true, Release);
+            }
         }
         self.words.clear();
     }
@@ -92,6 +103,9 @@ impl Front {
         self.recording = Some(Arc::new(Recording::new(kind)));
         self.closed = false;
         self.submitted = false;
+        self.kind = kind;
+        self.draws = 0;
+        self.image.clear(pipeline as u64);
         self.put(RESET, &[pipeline as u64]);
     }
 
@@ -102,9 +116,7 @@ impl Front {
         }
         self.words.push(op | (args.len() as u64) << 16);
         self.words.extend_from_slice(args);
-        if self.words.len() >= CHUNK {
-            self.hand_over();
-        }
+        self.after(op, args.len());
     }
 
     /// [`Self::put`] of some words and then the bytes of some things.
@@ -112,22 +124,43 @@ impl Front {
         if self.closed || self.recording.is_none() {
             return;
         }
-        let at = self.words.len();
-        self.words.push(0);
-        self.words.extend_from_slice(args);
-        for blob in blobs {
-            let from = self.words.len();
-            self.words.resize(from + blob.len().div_ceil(8), 0);
-            // SAFETY: the words just made hold the bytes; plain data.
-            unsafe {
-                std::ptr::copy_nonoverlapping(blob.as_ptr(), self.words.as_mut_ptr().add(from).cast(), blob.len())
-            };
+        let len = push_with(&mut self.words, op, args, blobs);
+        self.after(op, len);
+    }
+
+    /// The call of `op` whose `len` words follow its first was written: what
+    /// it sets is noted, the stream handed over when it is long enough, and a
+    /// big list cut after a draw.
+    #[inline]
+    fn after(&mut self, op: u64, len: usize) {
+        if split_draws() > 0 {
+            let from = self.words.len() - len;
+            if self.image.note(op, &self.words[from - 1..]) {
+                self.draws += 1;
+            }
         }
-        let len = (self.words.len() - at - 1) as u64;
-        self.words[at] = op | len << 16;
         if self.words.len() >= CHUNK {
             self.hand_over();
         }
+        if self.draws >= split_draws() && split_draws() > 0 {
+            self.split();
+        }
+    }
+
+    /// Ends the piece being written and begins the next with what the title
+    /// has set so far: the pieces are translated at once by different
+    /// threads, each into a list of ours of its own, and run in order.
+    fn split(&mut self) {
+        if self.recording.is_none() {
+            return;
+        }
+        self.words.push(CLOSE);
+        self.hand_over();
+        let done = self.recording.replace(Arc::new(Recording::new(self.kind)));
+        self.pieces.extend(done);
+        self.draws = 0;
+        SPLITS.fetch_add(1, Relaxed);
+        self.image.replay(&mut self.words);
     }
 
     fn hand_over(&mut self) {
@@ -157,6 +190,200 @@ impl Front {
         self.closed = true;
         self.hand_over();
     }
+}
+
+/// Writes the call of `op` with `args` and the bytes of `blobs` to `words`:
+/// how many words follow its first.
+fn push_with(words: &mut Vec<u64>, op: u64, args: &[u64], blobs: &[&[u8]]) -> usize {
+    let at = words.len();
+    words.push(0);
+    words.extend_from_slice(args);
+    for blob in blobs {
+        let from = words.len();
+        words.resize(from + blob.len().div_ceil(8), 0);
+        // SAFETY: the words just made hold the bytes; plain data.
+        unsafe { std::ptr::copy_nonoverlapping(blob.as_ptr(), words.as_mut_ptr().add(from).cast(), blob.len()) };
+    }
+    let len = words.len() - at - 1;
+    words[at] = op | (len as u64) << 16;
+    len
+}
+
+/// Draws (and dispatches) after which a title list is cut into a new piece
+/// (`VICTORY_THIN_SPLIT`; 0: never). The frame's two biggest lists (1,500 to
+/// 2,200 calls, 15 to 18 ms of translation each) were translated by one thread
+/// each while the others had nothing left to do, and the card waited for
+/// them (timeline tl.95, 2026-11-29).
+fn split_draws() -> u32 {
+    static N: OnceLock<u32> = OnceLock::new();
+    *N.get_or_init(|| std::env::var("VICTORY_THIN_SPLIT").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0))
+}
+
+/// Pieces begun since the last line of the log.
+static SPLITS: AtomicU64 = AtomicU64::new(0);
+
+/// A root argument as the title set it, as `crate::draw::State` keeps it.
+#[derive(Clone, Default)]
+enum Root {
+    #[default]
+    None,
+    Table(u64),
+    View(u64),
+    Constants(Vec<u32>),
+}
+
+/// What the title has set in a list so far, for the next piece to begin with
+/// ([`Front::split`]): what `crate::draw::State` keeps of the title's calls.
+#[derive(Default)]
+struct Image {
+    pipeline: u64,
+    /// The last call of each method that sets all of what it sets, its words.
+    whole: Vec<(u64, Vec<u64>)>,
+    /// Graphics, compute.
+    roots: [Vec<Root>; 2],
+    vertex: [Option<[u64; 2]>; 32],
+}
+
+impl Image {
+    fn clear(&mut self, pipeline: u64) {
+        self.pipeline = pipeline;
+        self.whole.iter_mut().for_each(|(op, _)| *op = u64::MAX);
+        self.roots.iter_mut().for_each(Vec::clear);
+        self.vertex = [None; 32];
+    }
+
+    fn root(&mut self, compute: bool, slot: u64) -> Option<&mut Root> {
+        let roots = &mut self.roots[usize::from(compute)];
+        let slot = usize::try_from(slot).ok().filter(|&s| s < 256)?;
+        if roots.len() <= slot {
+            roots.resize(slot + 1, Root::None);
+        }
+        Some(&mut roots[slot])
+    }
+
+    fn constants(&mut self, compute: bool, slot: u64, offset: usize, values: impl ExactSizeIterator<Item = u32>) {
+        let Some(root) = self.root(compute, slot) else { return };
+        if !matches!(root, Root::Constants(_)) {
+            *root = Root::Constants(Vec::new());
+        }
+        if let Root::Constants(c) = root {
+            let end = offset + values.len();
+            if c.len() < end {
+                c.resize(end, 0);
+            }
+            for (to, v) in c[offset..end].iter_mut().zip(values) {
+                *to = v;
+            }
+        }
+    }
+
+    /// Notes the call in `words` (its first word, then the rest): whether it
+    /// is a draw or a dispatch.
+    #[inline]
+    fn note(&mut self, op: u64, words: &[u64]) -> bool {
+        let w = &words[1..];
+        let word = |i: usize| w.get(i).copied().unwrap_or(0);
+        const GT: u64 = Plain::GRAPHICS_TABLE as u64;
+        const CT: u64 = Plain::COMPUTE_TABLE as u64;
+        const GV: u64 = Plain::GRAPHICS_VIEW as u64;
+        const CV: u64 = Plain::COMPUTE_VIEW as u64;
+        const GC: u64 = Plain::GRAPHICS_CONSTANT as u64;
+        const CC: u64 = Plain::COMPUTE_CONSTANT as u64;
+        const PIPELINE: u64 = Plain::SET_PIPELINE as u64;
+        const TOPOLOGY: u64 = Plain::TOPOLOGY as u64;
+        const STENCIL: u64 = Plain::STENCIL_REF as u64;
+        const BOUNDS: u64 = Plain::DEPTH_BOUNDS as u64;
+        match op {
+            GT | CT => {
+                if let Some(r) = self.root(op == CT, word(0)) {
+                    *r = Root::Table(word(1));
+                }
+            }
+            GV | CV => {
+                if let Some(r) = self.root(op == CV, word(0)) {
+                    *r = Root::View(word(1));
+                }
+            }
+            GC | CC => self.constants(op == CC, word(0), word(2) as u32 as usize, std::iter::once(word(1) as u32)),
+            GRAPHICS_CONSTANTS | COMPUTE_CONSTANTS => {
+                let count = (word(1) as usize).min(w.len().saturating_sub(2) * 2);
+                // SAFETY: `count` dwords follow the two words.
+                let values = unsafe { std::slice::from_raw_parts(w.as_ptr().add(2).cast::<u32>(), count) };
+                self.constants(op == COMPUTE_CONSTANTS, u64::from(word(0) as u32), (word(0) >> 32) as usize, values.iter().copied());
+            }
+            VERTEX_BUFFERS => {
+                let (start, count) = (word(0) as u32 as usize, (word(0) >> 32) as usize);
+                for k in 0..count {
+                    let Some(slot) = self.vertex.get_mut(start + k) else { break };
+                    *slot = (word(1) != 0).then(|| [word(2 + 2 * k), word(3 + 2 * k)]);
+                }
+            }
+            PIPELINE => self.pipeline = word(0),
+            TOPOLOGY | STENCIL | BOUNDS | VIEWPORTS | SCISSORS | BLEND_FACTOR | HEAPS | INDEX_BUFFER | TARGETS => {
+                match self.whole.iter_mut().find(|(o, _)| *o == op || *o == u64::MAX) {
+                    Some((o, kept)) => {
+                        *o = op;
+                        kept.clear();
+                        kept.extend_from_slice(words);
+                    }
+                    None => self.whole.push((op, words.to_vec())),
+                }
+                // (A slot given back by `clear` is taken once: the others of
+                // this method's are found before it next time.)
+                self.whole.sort_by_key(|(o, _)| *o);
+            }
+            _ => return is_draw(op),
+        }
+        false
+    }
+
+    /// The calls that set what is noted, on a new list (after a reset), and a
+    /// wait for what shaders of the pieces before wrote.
+    fn replay(&self, words: &mut Vec<u64>) {
+        push_with(words, RESET, &[self.pipeline], &[]);
+        for (op, kept) in &self.whole {
+            if *op != u64::MAX {
+                words.extend_from_slice(kept);
+            }
+        }
+        for (compute, roots) in self.roots.iter().enumerate() {
+            let compute = compute == 1;
+            for (slot, root) in roots.iter().enumerate() {
+                let slot = slot as u64;
+                let (table, view, constants) = if compute {
+                    (Plain::COMPUTE_TABLE as u64, Plain::COMPUTE_VIEW as u64, COMPUTE_CONSTANTS)
+                } else {
+                    (Plain::GRAPHICS_TABLE as u64, Plain::GRAPHICS_VIEW as u64, GRAPHICS_CONSTANTS)
+                };
+                match root {
+                    Root::None => {}
+                    &Root::Table(handle) => _ = push_with(words, table, &[slot, handle], &[]),
+                    &Root::View(address) => _ = push_with(words, view, &[slot, address], &[]),
+                    Root::Constants(c) => _ = push_with(words, constants, &[slot, c.len() as u64], &[bytes_of(c.as_ptr(), c.len())]),
+                }
+            }
+        }
+        for (slot, view) in self.vertex.iter().enumerate() {
+            if let Some(view) = view {
+                push_with(words, VERTEX_BUFFERS, &[slot as u64 | 1 << 32, 1], &[bytes_of(view.as_ptr(), 2)]);
+            }
+        }
+        push_with(words, Plain::SYNC as u64, &[0, 0, 0, 0], &[]);
+    }
+}
+
+/// Whether `op` draws or dispatches.
+fn is_draw(op: u64) -> bool {
+    [
+        Plain::DRAW as u64,
+        Plain::DRAW_INDEXED as u64,
+        Plain::DISPATCH as u64,
+        Plain::DISPATCH_X as u64,
+        Plain::DISPATCH_MESH as u64,
+        Plain::DISPATCH_MESH_X as u64,
+        Plain::EXECUTE_INDIRECT as u64,
+    ]
+    .contains(&op)
 }
 
 /// Streams' memory to use again.
@@ -338,13 +565,14 @@ pub(crate) fn submitted(lists: &[This]) -> Arc<[Arc<Recording>]> {
     lists
         .iter()
         .filter(|l| !l.is_null())
-        .filter_map(|&l| {
+        .map(|&l| {
             // SAFETY: the title passes its lists, which nobody records into now.
             let front = unsafe { &mut (*l.cast_mut().cast::<List>()).thin };
             front.close();
             front.submitted = true;
-            front.recording.clone()
+            front.pieces.iter().cloned().chain(front.recording.clone())
         })
+        .flatten()
         .collect()
 }
 
@@ -355,12 +583,13 @@ pub(crate) fn line(frames: f64) {
     }
     let s: Vec<f64> = STATS.iter().map(|s| s.swap(0, Relaxed) as f64 / frames).collect();
     tracing::info!(
-        "list calls translated by threads of ours per frame (VICTORY_THIN): {:.0} in {:.1} ms (all threads), {:.1} lists, {:.1} pieces; left in the middle {:.2}",
+        "list calls translated by threads of ours per frame (VICTORY_THIN): {:.0} in {:.1} ms (all threads), {:.1} lists, {:.1} pieces; left in the middle {:.2}; lists cut {:.1} times (VICTORY_THIN_SPLIT)",
         s[0],
         s[1] / 1000.0,
         s[2],
         CHUNKS.swap(0, Relaxed) as f64 / frames,
-        s[3]
+        s[3],
+        SPLITS.swap(0, Relaxed) as f64 / frames
     );
 }
 
@@ -927,6 +1156,59 @@ mod tests {
         // SAFETY: as above.
         assert_eq!(unsafe { *at::<[u32; 3]>(&w[1..], 2, 3) }, [7, 8, 9]);
         assert!(at::<u32>(&w[1..], 2, 0).is_null());
+    }
+
+    /// A piece begins with what the title set before it: the calls written
+    /// at a cut, noted again, give the same image.
+    #[test]
+    fn a_piece_begins_with_what_was_set() {
+        let mut image = Image::default();
+        let mut w = Vec::new();
+        let mut call = |image: &mut Image, op: u64, args: &[u64], blobs: &[&[u8]]| {
+            let from = w.len();
+            push_with(&mut w, op, args, blobs);
+            image.note(op, &w[from..])
+        };
+        call(&mut image, Plain::SET_PIPELINE as u64, &[0x1234], &[]);
+        call(&mut image, Plain::GRAPHICS_TABLE as u64, &[3, 0xabc0], &[]);
+        call(&mut image, Plain::GRAPHICS_TABLE as u64, &[3, 0xdef0], &[]);
+        call(&mut image, COMPUTE_CONSTANTS, &[1 | 2 << 32, 3], &[bytes_of([7u32, 8, 9].as_ptr(), 3)]);
+        call(&mut image, Plain::COMPUTE_CONSTANT as u64, &[1, 5, 0], &[]);
+        call(&mut image, Plain::GRAPHICS_VIEW as u64, &[0, 0x9000], &[]);
+        let views = [0x5000u64, 64 | 16 << 32, 0x6000, 32 | 8 << 32];
+        call(&mut image, VERTEX_BUFFERS, &[2 | 2 << 32, 1], &[bytes_of(views.as_ptr(), 4)]);
+        call(&mut image, VERTEX_BUFFERS, &[3 | 1 << 32, 0], &[]);
+        let viewport = [0.0f32, 0.0, 1280.0, 720.0, 0.0, 1.0];
+        call(&mut image, VIEWPORTS, &[1], &[bytes_of(viewport.as_ptr(), 6)]);
+        call(&mut image, Plain::TOPOLOGY as u64, &[4], &[]);
+        call(&mut image, Plain::TOPOLOGY as u64, &[5], &[]);
+        assert!(call(&mut image, Plain::DRAW as u64, &[3, 1, 0, 0], &[]));
+        let mut replayed = Vec::new();
+        image.replay(&mut replayed);
+        let mut again = Image::default();
+        let mut i = 0;
+        let mut ops = Vec::new();
+        while i < replayed.len() {
+            let (op, len) = (replayed[i] & 0xffff, (replayed[i] >> 16) as usize);
+            if op == RESET {
+                again.clear(replayed[i + 1]);
+            } else {
+                again.note(op, &replayed[i..i + 1 + len]);
+            }
+            ops.push(op);
+            i += 1 + len;
+        }
+        assert_eq!(again.pipeline, 0x1234);
+        assert!(matches!(again.roots[0][3], Root::Table(0xdef0)));
+        assert!(matches!(again.roots[0][0], Root::View(0x9000)));
+        assert!(matches!(&again.roots[1][1], Root::Constants(c) if c == &[5, 0, 7, 8, 9]));
+        assert_eq!(again.vertex[2], Some([0x5000, 64 | 16 << 32]));
+        assert_eq!(again.vertex[3], None);
+        let whole = |im: &Image| im.whole.iter().filter(|(o, _)| *o != u64::MAX).cloned().collect::<Vec<_>>();
+        assert_eq!(whole(&again), whole(&image));
+        assert_eq!(ops.first(), Some(&RESET));
+        assert_eq!(ops.last(), Some(&(Plain::SYNC as u64)));
+        assert_eq!(ops.iter().filter(|&&o| o == Plain::TOPOLOGY as u64).count(), 1);
     }
 
     /// A view's record is the one at the call, also if its slot is written
