@@ -69,6 +69,21 @@ How it was found (method worth reusing):
   no change. Frame pacing is not quantized (VICTORY_TIMER_LOG bands spread
   28-70 ms). Wine priorities do nothing (RLIMIT_NICE): renicing the bulk
   threads would have to come from victory-sandbox (idea, not done).
+- **Second city drive (run-1795972329, 8 min, everything captured in
+  ~/.claude/jobs/9c46606a/tmp/city2 + logs/tlcity2):** median 57.0 ms (63.5 the
+  drive before), frames over 100 ms 3.4% (6.0%), no errors. CPU-bound (12.9 of
+  16 threads); CPU a frame ~735 ms (794). Timeline: a calm stretch at 32.7 ms a
+  frame (30 fps), a streaming stretch at 91 ms: long list calls waiting on
+  locks (the windows' LOOSE lock while a window's buffer was made under it:
+  fixed, made outside now, VICTORY_LOOSE_MAKE_LOCKED=1 = old; and the heap's
+  texture queue lock vs the heap pass), memory remaps, streaming.
+  **User: fps and 1% lows drop when VRAM is nearly full. Confirmed:** by 5 s
+  window, 80-89% of the budget: median 44-46 ms, p99 84-96; 90-94%: 59/150;
+  95-99%: 62/216. The budget itself shrinks as RAM fills (card's own 10.1 ->
+  7.3 GB); the PC-shared segment held 8.3 GB against a 5.4 GB budget (our
+  CPU-side copies/windows/staging); MemAvailable 4.5-6 GB, ~2 GB of the game
+  swapped. So memory is a cause: next, less of it (windows over uncommitted
+  memory ~90% of their 4.5 GB, earlier census), and keeping use under ~85%.
 - Next ideas: landing only what the title's CPU reads (read guards, big and
   risky; worth up to ~4 ms), card copies in GPU_UPLOAD memory read directly by
   the relay instead of fetching (WC reads: speed unknown), landing latency (fetch on the copy queue, landing jobs), our

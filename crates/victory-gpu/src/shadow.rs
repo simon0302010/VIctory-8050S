@@ -5640,7 +5640,7 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
             return Some(shadow.clone());
         }
     }
-    let mut map = LOOSE.write().unwrap_or_else(|e| e.into_inner());
+    let map = LOOSE.write().unwrap_or_else(|e| e.into_inner());
     let (start, len) = if unsized_ask && tails() {
         let there = map.range((cell, 0)..=(address, u64::MAX)).map(|(key, _)| *key);
         longest_tail(there, address, end).unwrap_or_else(|| tail_of(address, end))
@@ -5657,13 +5657,42 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
         note(shadow);
         return Some(shadow.clone());
     }
+    // The window is made without the lock (`VICTORY_LOOSE_MAKE_LOCKED=1`: under
+    // it, as before): making a buffer takes milliseconds, more with the card's
+    // memory nearly full, and every thread that translates list calls looks
+    // windows up under this lock (212 ms a frame of long list calls in a
+    // streaming stretch of the city, mostly waiting for it; drive
+    // run-1795972329, 2026-11-29). Another thread may make the same window
+    // meanwhile: the first one in the table is the one handed out.
+    let locked = loose_make_locked();
+    let held = if locked { Some(map) } else { drop(map); None };
+    let made = make_window(start, len)?;
+    let mut map = held.unwrap_or_else(|| LOOSE.write().unwrap_or_else(|e| e.into_inner()));
+    if let Some(shadow) = map.get(&(start, len)) {
+        note(shadow);
+        return Some(shadow.clone());
+    }
+    if made.card.is_some() {
+        CARDED.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&made));
+    }
+    note(&made);
+    map.insert((start, len), made.clone());
+    Some(made)
+}
+
+/// `VICTORY_LOOSE_MAKE_LOCKED=1`: windows are made under the windows' lock.
+fn loose_make_locked() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_LOOSE_MAKE_LOCKED").is_some_and(|v| v == "1"))
+}
+
+/// A new window of title memory `[start, start + len)` ([`loose`]), not yet
+/// in the table.
+fn make_window(start: u64, len: u64) -> Option<Arc<Shadow>> {
     // In place, if asked for and the window's memory can be opened: the
     // window is the title's own memory, with nothing to copy.
     if let Some(placed) = crate::port::place_for(start, len, true).or_else(|| crate::inplace::place_for(start, len, true)) {
-        let shadow = Arc::new(Shadow::placed(placed, start, len, true));
-        note(&shadow);
-        map.insert((start, len), shadow.clone());
-        return Some(shadow);
+        return Some(Arc::new(Shadow::placed(placed, start, len, true)));
     }
     // One buffer in the card's memory, filled by the CPU through the bus.
     if let Some((buffer, data)) = window_mapped_for(len) {
@@ -5673,10 +5702,7 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
         let mut shadow = Shadow::new(buffer, data, gpu, start, len);
         shadow.window = true;
         shadow.mapped = true;
-        let shadow = Arc::new(shadow);
-        note(&shadow);
-        map.insert((start, len), shadow.clone());
-        return Some(shadow);
+        return Some(Arc::new(shadow));
     }
     let (buffer, data) = host()?.shared_buffer(len)?;
     crate::host::name(&buffer, || format!("title memory {start:#x}+{len:#x}"));
@@ -5707,13 +5733,7 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
     let mut shadow = Shadow::new(buffer, data, gpu, start, len);
     shadow.window = true;
     shadow.card = card;
-    let shadow = Arc::new(shadow);
-    if shadow.card.is_some() {
-        CARDED.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&shadow));
-    }
-    note(&shadow);
-    map.insert((start, len), shadow.clone());
-    Some(shadow)
+    Some(Arc::new(shadow))
 }
 
 /// Copies of single buffer views' own bytes ([`exact`]), by (start,
