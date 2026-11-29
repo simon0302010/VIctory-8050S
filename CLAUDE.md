@@ -47,7 +47,24 @@ Goal given: copy less, need less memory, intro at a stable 30 fps.
   memory calls and faults). To use it for a run: set `proton = .../
   GE-Proton11-14-x86_64-victory-test` in ~/.config/victory-sandbox/settings
   (restore afterwards); check with linux/perf/catch-stalls.sh on a drive.
-- Next candidates: (1) fewer wineserver round trips for page-pool view
+- Where the intro's ~50 ms go (VICTORY_TIMELINE, now usable under Wine;
+  `linux/bench-scene.sh` with VICTORY_TIMELINE='75+95,4,Z:\victory\logs\tl\tl.json'):
+  the critical path of steady frames is our list calls on the recording
+  threads (16-22 ms of a 40 ms frame at 95 s); load moments add long stalls
+  on one title thread (89 ms in another title module) and guards. Per frame
+  over all recording threads: ExecuteIndirect 4,800 calls x 16.5 us = 80 ms
+  (list.rs:1919), 87,500 views made readable (~0.6 us each: ~65 ms).
+  Tables met again in a list: 13% reused, 54% redone (list epoch moved:
+  texture state changes, first uses 77% of the moves), 27% new reader, 16%
+  unordered views. Tried, no gain, reverted: no epoch move on first use;
+  per-texture readiness (VICTORY_TABLE_TEXTURES; reuse 716k -> 752k, cost per
+  indirect call unchanged). Longer guard rest (VICTORY_GUARD_REST=50000/
+  200000): faults 303 -> 214/135 a frame, frame time unchanged. Lower
+  resolution (own upscaler, 0.5): frame time unchanged (GPU not the limit
+  while the CPU chain is ~50 ms).
+- Next candidates: (0) the cost of making views readable (cache across
+  lists/frames by descriptor record + resource version; readers sharing
+  readiness when entries and kinds match); (1) fewer wineserver round trips for page-pool view
   maps (an ntdll.so patch: cache get_mapping_info per section handle, or
   map/unmap notifications without a reply; ntdll.so builds from the same
   prepared tree as wineserver); (2) windows over holes (see above); (3) GPU:
