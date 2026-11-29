@@ -1,0 +1,23 @@
+--- a/dlls/ntdll/unix/virtual.c	2026-11-29 13:01:59.570474744 +0100
++++ b/dlls/ntdll/unix/virtual.c	2026-11-29 13:01:59.613296190 +0100
+@@ -7211,6 +7211,20 @@
+ 
+     server_enter_uninterrupted_section( &virtual_mutex, &sigset );
+ 
++    /* VIctory (linux/wine/0004): the kernel's scan needs no virtual_mutex: held
++     * for it, every thread's protection change and fault waited behind scans of
++     * gigabytes (66 us a VirtualProtect in the game, 1.5 us alone). Only the
++     * question whether the range is write-watched is asked under it. */
++    if (use_kernel_writewatch && !enable_write_exceptions)
++    {
++        BOOL watched = is_write_watch_range( base, size );
++        server_leave_uninterrupted_section( &virtual_mutex, &sigset );
++        if (!watched) return STATUS_INVALID_PARAMETER;
++        kernel_get_write_watches( base, size, addresses, count, flags & WRITE_WATCH_FLAG_RESET );
++        *granularity = page_size;
++        return STATUS_SUCCESS;
++    }
++
+     if (is_write_watch_range( base, size ))
+     {
+         ULONG_PTR pos = 0;
