@@ -5,6 +5,38 @@ to build, run and measure it, everything found so far (with numbers), the
 traps, and the plan. Keep it current: when something is found, measured or
 decided, update the relevant section here **and** the README, then commit.
 
+## 0000000. RESULTS (2026-11-29 afternoon): intro 47.7-50.5 -> ~40 ms a frame
+
+New Linux defaults (apps/victory/src/main.rs, all env-overridable): VICTORY_THIN=1,
+VICTORY_WIDE_THREADS=6, VICTORY_PLACED_ORDER=1, VICTORY_PLACED_CUT=1 (new),
+VICTORY_LATE_WAIT_LISTS=512, VICTORY_RELAY_COPY=1. Defaults run: last-7 median
+39.0, whole-run median 40.9 (morning defaults 47.7/50.5). Picture checked
+(shots-rc: corridor, window, diner faces fine).
+How it was found (method worth reusing):
+- Timeline frame shape (busy list threads / submit thread / card per ms) and
+  the chain. With THIN our list calls left the chain; the submit thread's
+  waits for the card were 0.4 settles/frame x 20 ms ("title memory read by a
+  fill": a fill behind a copy at its place; fixed by PLACED_CUT + PLACED_ORDER),
+  then "title memory changed under shader writes" in unwatched memory (fixed:
+  shadow.rs merge_under_writes compares unwatched ranges up to 32 MiB,
+  VICTORY_UNWATCHED_MERGE=0 / VICTORY_UNWATCHED_MOST_KB).
+- **The title polls our fences with MONITORX/MWAITX** (title +0x4fb0bd7,
+  address = our fence's value field, fence.rs gpu_address; found with
+  `perf record -a --intr-regs=di,si`). Fences are set after the relay landed
+  the flight; the relay's fetch of card-copy pieces ran on the drawing queue
+  behind the next frame's work. VICTORY_RELAY_COPY=1 (copy queue): -5 ms.
+- Tried, no gain: VICTORY_THIN_SPLIT (new; big lists cut into pieces,
+  translation was no longer the limit), VICTORY_SUBMIT_FRAMES=2, guard rest
+  50000/200000, VICTORY_GUARD_HOT 50/200/1000, Wine patches 0003+0004 (0004 new:
+  GetWriteWatch scans without virtual_mutex; in the -victory-test copy only).
+- Uncontended under Wine: VirtualProtect 1.5 us, a guard fault 2.6 us; in the
+  game 66 us median / 98 us (contention + TLB shootdowns), ~700 a frame.
+  Raw `syscall` from PE code is caught by Proton (syscall user dispatch).
+- Next: (1) the fetch round trip itself (copy queue 4.5 ms/frame on the chain):
+  the compare pass could copy differing pieces to a mapped buffer in the same
+  submission; VICTORY_RELAY_COPY=2 (compute queue) being measured; (2) the card
+  is now the biggest part of the chain (9.5 ms of "the card running").
+
 ## 000000. ANALYSIS (2026-11-29 midday): where 10+ ms per frame can come from
 
 Supersedes the 6 + 1 choice below (not started; the analysis showed it
