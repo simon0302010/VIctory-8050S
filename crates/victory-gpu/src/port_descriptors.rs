@@ -21,7 +21,7 @@
 //! ([`take`]) in place of the changed pages, and compares and makes only
 //! those, as before.
 //!
-//! Correctness first, the fallback: once a frame a few of the pages the
+//! Correctness first, the fallback: once a frame the pages the
 //! write watch says were written ([`check_budget`], every
 //! [`check_every`] frames asked) are looked at whole, as before; a slot found
 //! with a new view record that no mark told of is made (so it is right from
@@ -225,17 +225,24 @@ pub(crate) fn faulted(at: usize, rip: usize) {
 }
 
 /// Frames between askings of the write watch for the fallback
-/// (`VICTORY_PORT_DESCRIPTORS_EVERY=<frames>`, 8 if not given).
+/// (`VICTORY_PORT_DESCRIPTORS_EVERY=<frames>`, 1 if not given; it was 8).
 fn check_every() -> u64 {
     static N: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *N.get_or_init(|| std::env::var("VICTORY_PORT_DESCRIPTORS_EVERY").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(8u64).max(1))
+    *N.get_or_init(|| std::env::var("VICTORY_PORT_DESCRIPTORS_EVERY").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(1u64).max(1))
 }
 
-/// Pages the fallback looks at a frame (`VICTORY_PORT_DESCRIPTORS_CHECK=<pages>`,
-/// 16 if not given; 0: none).
+/// Pages the fallback looks at a frame (`VICTORY_PORT_DESCRIPTORS_CHECK=<pages>`;
+/// all the watch said were written if not given; 0: none).
+///
+/// It was 16 pages every 8 frames' asking: the stores and copies the patches
+/// see miss ~660 view records a frame in the city (run fb1, all pages looked
+/// at: ~162 pages, ~80-100 of the missed records in no draw's table, i.e.
+/// slots shaders pick by index), and 16 pages found ~200 of them, the rest
+/// seconds late or never: textures shown late, wrong or not at all. All pages:
+/// ~5 ms a frame over the helper threads, frame time the same (55 vs 54 ms).
 fn check_budget() -> usize {
     static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *N.get_or_init(|| std::env::var("VICTORY_PORT_DESCRIPTORS_CHECK").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(16usize))
+    *N.get_or_init(|| std::env::var("VICTORY_PORT_DESCRIPTORS_CHECK").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(usize::MAX))
 }
 
 /// The fallback's pages: those the watch said were written, not looked at yet;

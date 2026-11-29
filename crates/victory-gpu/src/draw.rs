@@ -2969,6 +2969,8 @@ impl State {
         unsafe { list.list.Dispatch(x, y, z) };
         #[cfg(feature = "diagnostics")]
         dispatch_barrier(list);
+        #[cfg(feature = "diagnostics")]
+        crate::capture::trace_after(list);
         self.buffers_written();
         DISPATCHED.fetch_add(1, Ordering::Relaxed);
         if let Some(role) = p.stages.first().and_then(|s| s.shader.ambient)
@@ -4058,6 +4060,8 @@ impl State {
     /// A draw with the pipeline `p` was recorded (as [`State::buffers_written`]
     /// if its shaders can store to buffers).
     fn drew(&mut self, list: &HostList, p: Option<&HostPipeline>) {
+        #[cfg(feature = "diagnostics")]
+        crate::capture::trace_after(list);
         if p.is_none_or(|p| p.stages.iter().any(|stage| stage.translated().stores)) {
             self.batch = None;
         }
@@ -4337,6 +4341,8 @@ impl State {
             self.mesh_scissor(list, false);
         }
         if kind == DISPATCH {
+            #[cfg(feature = "diagnostics")]
+            crate::capture::trace_after(list);
             self.buffers_written();
             // (The reflection resolves are dispatched this way.)
             if let Some(role) = p.stages.first().and_then(|s| s.shader.ambient)

@@ -1093,6 +1093,10 @@ pub(crate) fn trace_before(list: &crate::host::HostList, resource: crate::object
     if d.Width != w || d.Height != h || d.SampleDesc.Count > 1 || d.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D {
         return;
     }
+    if trace_box().is_some() {
+        box_seen(resource, frame);
+        return;
+    }
     if TRACE.lock().unwrap_or_else(|e| e.into_inner()).len() >= 600 {
         return;
     }
@@ -1109,6 +1113,7 @@ pub(crate) fn trace_before(list: &crate::host::HostList, resource: crate::object
 /// snapshots written out ([`trace_before`]).
 #[cfg(feature = "diagnostics")]
 pub(crate) fn trace_flush() {
+    trace_boxes_flush();
     let taken = std::mem::take(&mut *TRACE.lock().unwrap_or_else(|e| e.into_inner()));
     let Some(folder) = folder() else { return };
     for (frame, seq, resource, buffer, footprint, [w, h]) in taken {
@@ -1130,5 +1135,188 @@ pub(crate) fn trace_flush() {
             let _ = std::fs::write(folder.join(name), out);
             buffer.Unmap(0, None);
         }
+    }
+}
+
+/// `VICTORY_TRACE_BOX=<x>,<y>,<w>,<h>` with `VICTORY_TRACE_TARGET` and
+/// `VICTORY_CAPTURE_FRAMES`: instead of whole snapshots before the passes
+/// that bind them, a box of every texture of that size bound as a target or
+/// unordered view in the frame so far is copied out after EVERY draw and
+/// dispatch of the listed frames (into one read-back buffer of 256 MiB),
+/// and written at the present as `traceboxes-<frame>.bin`: records of
+/// seq u64, resource u64, list u64, width, height, row pitch, format (u32
+/// each), then the rows. A line `TBOX <seq>` in the ops listing marks each
+/// op. The first op after which the box shows the artifact names the pass.
+/// Run with `VICTORY_BIND_CACHE=0`.
+#[cfg(feature = "diagnostics")]
+fn trace_box() -> Option<[u32; 4]> {
+    static BOX: std::sync::OnceLock<Option<[u32; 4]>> = std::sync::OnceLock::new();
+    *BOX.get_or_init(|| {
+        let v = std::env::var("VICTORY_TRACE_BOX").ok()?;
+        let n: Vec<u32> = v.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+        (n.len() == 4).then(|| [n[0], n[1], n[2], n[3]])
+    })
+}
+
+/// The traced textures seen this frame, and the boxes taken: (seq,
+/// resource, list, footprint at its offset).
+#[cfg(feature = "diagnostics")]
+struct Boxes {
+    frame: u64,
+    seen: Vec<usize>,
+    taken: Vec<(u64, usize, usize, D3D12_PLACED_SUBRESOURCE_FOOTPRINT)>,
+    buffer: Option<ID3D12Resource>,
+    used: u64,
+}
+
+#[cfg(feature = "diagnostics")]
+static BOXES: std::sync::Mutex<Boxes> =
+    std::sync::Mutex::new(Boxes { frame: 0, seen: Vec::new(), taken: Vec::new(), buffer: None, used: 0 });
+
+#[cfg(feature = "diagnostics")]
+const BOX_BYTES: u64 = 256 << 20;
+
+/// A traced texture was bound as a target or an unordered view.
+#[cfg(feature = "diagnostics")]
+fn box_seen(resource: crate::object::This, frame: u64) {
+    let mut boxes = BOXES.lock().unwrap_or_else(|e| e.into_inner());
+    if boxes.frame != frame {
+        boxes.frame = frame;
+        boxes.seen.clear();
+    }
+    if !boxes.seen.contains(&(resource as usize)) && boxes.seen.len() < 12 {
+        boxes.seen.push(resource as usize);
+    }
+}
+
+/// After a draw or dispatch: the boxes of the traced textures ([`trace_box`]).
+#[cfg(feature = "diagnostics")]
+pub(crate) fn trace_after(list: &crate::host::HostList) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let Some([bx, by, bw, bh]) = trace_box() else { return };
+    let frame = crate::queue::presented() + 1;
+    if !listed(frame) {
+        return;
+    }
+    let Some(host) = crate::host::host() else { return };
+    let seen = {
+        let boxes = BOXES.lock().unwrap_or_else(|e| e.into_inner());
+        if boxes.frame != frame {
+            return;
+        }
+        boxes.seen.clone()
+    };
+    let seq = SEQ.fetch_add(1, Relaxed);
+    let mut any = false;
+    for resource in seen {
+        let Some(copy) = crate::resource::host_copy(resource as crate::object::This) else { continue };
+        // SAFETY: a live resource.
+        let mut d = unsafe { copy.texture.GetDesc() };
+        let (x0, y0) = (bx.min(d.Width as u32 - 1), by.min(d.Height - 1));
+        let (w, h) = (bw.min(d.Width as u32 - x0), bh.min(d.Height - y0));
+        d.Width = u64::from(w);
+        d.Height = h;
+        d.MipLevels = 1;
+        d.DepthOrArraySize = 1;
+        let mut footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
+        let mut total = 0;
+        // SAFETY: plain query.
+        unsafe { host.device.GetCopyableFootprints(&d, 0, 1, 0, Some(&mut footprint), None, None, Some(&mut total)) };
+        let mut boxes = BOXES.lock().unwrap_or_else(|e| e.into_inner());
+        let offset = boxes.used.next_multiple_of(512);
+        if offset + total > BOX_BYTES {
+            return;
+        }
+        if boxes.buffer.is_none() {
+            let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() };
+            let desc = D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                Width: BOX_BYTES,
+                Height: 1,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                ..Default::default()
+            };
+            let mut buffer: Option<ID3D12Resource> = None;
+            // SAFETY: plain creation.
+            unsafe {
+                if host
+                    .device
+                    .CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, None, &mut buffer)
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            boxes.buffer = buffer;
+        }
+        let Some(buffer) = boxes.buffer.clone() else { return };
+        boxes.used = offset + total;
+        footprint.Offset = offset;
+        boxes.taken.push((seq, resource, std::ptr::from_ref(list) as usize, footprint));
+        drop(boxes);
+        crate::list::ensure_state(list, resource as crate::object::This, 0x800);
+        // SAFETY: an open list; live resources; the box lies in the texture.
+        unsafe {
+            let to = D3D12_TEXTURE_COPY_LOCATION {
+                pResource: std::mem::transmute_copy(&buffer),
+                Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
+            };
+            let from = D3D12_TEXTURE_COPY_LOCATION {
+                pResource: std::mem::transmute_copy(&copy.texture),
+                Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+            };
+            let area = D3D12_BOX { left: x0, top: y0, front: 0, right: x0 + w, bottom: y0 + h, back: 1 };
+            list.list.CopyTextureRegion(&to, 0, 0, 0, &from, Some(&area));
+        }
+        list.keep(&copy.texture);
+        any = true;
+    }
+    if any {
+        list.note_op(|| format!("TBOX {seq}"));
+    }
+}
+
+/// At the present of a listed frame: the boxes written out ([`trace_after`]).
+#[cfg(feature = "diagnostics")]
+fn trace_boxes_flush() {
+    let (taken, buffer) = {
+        let mut boxes = BOXES.lock().unwrap_or_else(|e| e.into_inner());
+        boxes.used = 0;
+        (std::mem::take(&mut boxes.taken), boxes.buffer.clone())
+    };
+    let (Some(folder), Some(buffer)) = (folder(), buffer) else { return };
+    if taken.is_empty() {
+        return;
+    }
+    let frame = crate::queue::presented();
+    let mut data = std::ptr::null_mut();
+    // SAFETY: the copies ran (the frame's submissions finished).
+    unsafe {
+        if buffer.Map(0, None, Some(&mut data)).is_err() {
+            return;
+        }
+        let mut out = Vec::new();
+        for (seq, resource, list, footprint) in taken {
+            let f = footprint.Footprint;
+            let rows = std::slice::from_raw_parts(
+                data.cast::<u8>().add(footprint.Offset as usize),
+                f.RowPitch as usize * f.Height as usize,
+            );
+            out.extend_from_slice(&seq.to_le_bytes());
+            out.extend_from_slice(&(resource as u64).to_le_bytes());
+            out.extend_from_slice(&(list as u64).to_le_bytes());
+            for v in [f.Width, f.Height, f.RowPitch, f.Format.0 as u32] {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+            out.extend_from_slice(rows);
+        }
+        buffer.Unmap(0, None);
+        let _ = std::fs::write(folder.join(format!("traceboxes-{frame}.bin")), out);
     }
 }
