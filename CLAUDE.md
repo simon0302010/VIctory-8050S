@@ -36,6 +36,15 @@ decided, update the relevant section here **and** the README, then commit.
   stand-in never running (its RAISE shader: E5005 InterlockedAdd on
   RWByteAddressBuffer under Wine's compiler); black blotches on car bodies.
 
+- **Indirect-light stand-in runs for the first time (ambient.rs: stats as
+  RWStructuredBuffer<uint>, Wine's compiler has no InterlockedAdd on
+  RWByteAddressBuffer).** Log: "a stand-in for the indirect light" for
+  Radiance and Resolve. Intro (shots-amba/ambb vs shots-ona): cell walls,
+  diner and faces get bounce light instead of black; no blotches. Frames
+  52/48 ms median (captured runs; 45-48 before): maybe 1-3 ms, check.
+  The other own shaders with RWByteAddressBuffer (lightprobe.rs,
+  indirect.rs) may fail the same way if they are used.
+
 ## 0000000. RESULTS (2026-11-29 afternoon): intro 47.7-50.5 -> 39.6-41.8 ms a frame
 
 New Linux defaults (apps/victory/src/main.rs, all env-overridable): VICTORY_THIN=1,
