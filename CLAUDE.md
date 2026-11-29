@@ -5,6 +5,41 @@ to build, run and measure it, everything found so far (with numbers), the
 traps, and the plan. Keep it current: when something is found, measured or
 decided, update the relevant section here **and** the README, then commit.
 
+## 0000. LATEST (2026-11-29 early morning, unattended work on the intro)
+
+Goal given: copy less, need less memory, intro at a stable 30 fps.
+- **GPU is the wall for 30 fps in the intro**: GPU timing mode
+  (VICTORY_GPU_TIMING=1 VICTORY_D3D12_DRED=1): title's own GPU work 22-31 ms a
+  frame (light/heavy parts), ours ~3-4 ms (compares 3, preludes <1). Series
+  S FSR4 is shipped for 1920x1080 output at fixed Quality only: any other
+  VICTORY_OUTPUT or VICTORY_FFX_SCALE divides by zero (+0x28f03e8).
+  VICTORY_UPSCALER=6 (title's own upscaler) works: 21-29 ms; with
+  VICTORY_RENDER_SCALE=0.5: 19-26 ms (only -15% for 44% fewer pixels: most
+  GPU work is not resolution-bound). Picture softer; not a default (user's
+  call).
+- CPU in the intro: no thread saturated any more (main 54%, submit ~60%);
+  frame ~50 ms = waiting chains. Context switches (perf -e context-switches
+  -c 1 -g, works without root): the title's main thread sleeps ~5,800/s in
+  wineserver round trips, all from section view map/unmap (get_mapping_info
+  + map_view per map, unmap_view per unmap: xmem's page pool, ~300 a frame);
+  our submit thread slept ~11,700/s on futexes, mostly Wine's virtual_mutex
+  under VirtualQuery (fixed below) and NtProtectVirtualMemory.
+- Done: APU (Opus) decoding on a worker thread (VICTORY_APU_ASYNC, main
+  thread 69% -> 54%); known holes under Wine (placeholders registered by
+  xmem; VirtualQuery 240k/s -> 5k/s; Wine has no MemoryRegionInformationEx).
+- Tried, no: skipping alias maps (no page ever showed its page already);
+  smaller windows (VICTORY_WINDOW_KB=256/1024 + VICTORY_WINDOW_TAILS=1): window
+  memory 3,800 -> 2,389 MB, frames same, but the diner's lighting turns
+  blotchy/posterized in both (default 4 MiB clean in a run with the same
+  defaults): copies of the same memory in several windows go stale. Window
+  memory is 90% over holes or uncommitted memory (census): the right fix is
+  windows that skip unmapped/uncommitted parts, not a finer grid.
+- Next candidates: (1) fewer wineserver round trips for page-pool view
+  maps (an ntdll.so patch: cache get_mapping_info per section handle, or
+  map/unmap notifications without a reply; ntdll.so builds from the same
+  prepared tree as wineserver); (2) windows over holes (see above); (3) GPU:
+  our 3-4 ms of compares/preludes.
+
 ## 000. RESUME HERE (2026-11-29, ~01:00, end of the long performance session)
 
 State: tree clean, pushed. Installed build = HEAD (diagnostics). Defaults now
