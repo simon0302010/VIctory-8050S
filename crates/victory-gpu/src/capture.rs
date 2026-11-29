@@ -507,6 +507,19 @@ fn dump_one(
             tracing::info!(?resource, depths = ?most(depths), top_bytes = ?most(tops), "24-bit depth plane values (value, texels)");
         }
         bad_values(frame, i, resource, f.Format.0 as u32, f.Width as usize, f.Height as usize, pitch, rows);
+        // `VICTORY_DUMP_RAW=1`: the bytes as they are, for looking at values:
+        // a 16-byte header (width, height, row pitch, format as u32) and the rows.
+        if crate::switch::on("VICTORY_DUMP_RAW")
+            && let Some(folder) = folder()
+        {
+            let mut out = Vec::with_capacity(16 + rows.len());
+            for v in [f.Width, f.Height, f.RowPitch, f.Format.0 as u32] {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+            out.extend_from_slice(rows);
+            let name = format!("frame-{frame}-{i:02}-{resource:?}-{}x{}-f{}.raw", d.Width, d.Height, d.Format.0);
+            let _ = std::fs::write(folder.join(name), out);
+        }
         if let Some(rgba) = to_rgba(f.Format.0 as u32, f.Width as usize, f.Height as usize, pitch, rows) {
             let name = format!(
                 "frame-{frame}-{i:02}-{resource:?}-{}x{}-f{}",

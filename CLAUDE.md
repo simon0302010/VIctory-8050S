@@ -62,6 +62,27 @@ decided, update the relevant section here **and** the README, then commit.
   player's face turns black when facing the camera. Daylight porch looks
   alike with and without. Not a default.
 
+- **Disco lights (2026-11-29 night).** Raw dumps (VICTORY_DUMP_RAW=1, new;
+  analysis ff.py in the job tmp: isolated pixels > 20x their 5x5 median):
+  the hot speckles are in the half-size R11G11B10 image the
+  CS_RaytracingResolve_* passes write (one per material kind, its UAV at
+  table (1,160..200)); values up to 277-1,700 against 3-26 around. Two
+  changes: (1) victory_shader rays_miss(): without VICTORY_BVH_BUILDER=1
+  every image_bvh_intersect_ray reports a miss (rays walked unbuilt
+  structures; VICTORY_RAYS_MISS=0: as before; in the shader cache key, so a
+  warm-up was redone); (2) ambient Role::Reflect: the resolve's output is
+  bounded by 2x the light around (VICTORY_AMBIENT_REFLECT), hooked after
+  direct AND indirect dispatches (the resolves are ExecuteIndirect; the
+  stand-in only hooked Dispatch before). Result: that image's max 3.5
+  instead of 300-1,700; scene p99.9 13.6. User still reports rainbow dots
+  on glass, black noise on textures, shadows/textures flickering black or
+  staying black: open. Every-frame captures (VICTORY_CAPTURE_EVERY_MS=1)
+  with a still camera: a big tree absent for ~190 frames, then present
+  (streaming/culling, not the upscaler); game's own upscaler
+  (VICTORY_UPSCALER=6) showed 0% flicker vs 2.2-3% with FSR4 but in
+  another spot: needs a same-spot A/B. One title crash (+0x2215c35 null
+  write while loading, frame ~1002, every-frame captures), not again.
+
 ## 0000000. RESULTS (2026-11-29 afternoon): intro 47.7-50.5 -> 39.6-41.8 ms a frame
 
 New Linux defaults (apps/victory/src/main.rs, all env-overridable): VICTORY_THIN=1,

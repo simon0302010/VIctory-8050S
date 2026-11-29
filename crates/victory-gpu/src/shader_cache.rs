@@ -125,6 +125,8 @@ fn build() -> [u8; 32] {
             "VICTORY_BVH_BOUNDS",
             "VICTORY_D16_TABLES",
             "VICTORY_GROUP_UAV_COHERENT",
+            "VICTORY_RAYS_MISS",
+            "VICTORY_BVH_BUILDER",
         ] {
             bytes.extend_from_slice(name.as_bytes());
             bytes.push(b'=');

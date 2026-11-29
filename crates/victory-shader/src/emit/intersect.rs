@@ -39,6 +39,26 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
+/// Whether every ray-tracing node test reports a miss: unless the
+/// structure builder runs (`VICTORY_BVH_BUILDER=1`) or `VICTORY_RAYS_MISS=0`.
+/// Without the builder the title's structures are never built, and its rays
+/// walked whatever lay in their memory: hits on garbage, which the
+/// reflection resolve (`CS_RaytracingResolve_*`) turned into speckles up to
+/// 277 times brighter than their neighbours, the bloom into flares over the
+/// screen ("disco lights", city bench 2026-11-29). With every ray missing,
+/// the title falls back to its sky and probes.
+pub fn rays_miss() -> bool {
+    // (The tests check the node test itself.)
+    if cfg!(test) {
+        return false;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var_os("VICTORY_BVH_BUILDER").is_none_or(|v| v != "1")
+            && std::env::var_os("VICTORY_RAYS_MISS").is_none_or(|v| v != "0")
+    })
+}
+
 /// Where the instruction's node is.
 #[derive(Clone, Copy)]
 enum NodeAt {
@@ -134,6 +154,21 @@ impl<'a> Lower<'a> {
             direction: [f[4], f[5], f[6]],
             inverse: [f[7], f[8], f[9]],
         };
+        if rays_miss() {
+            // Every node test misses: a box node has no child the ray
+            // enters, a triangle is not hit (see [`rays_miss`]).
+            let c = self.cur;
+            let (k6, k4) = (self.s.m.i32(6), self.s.m.i32(4));
+            let pair = self.s.m.bin(c, Bin::And, pointer, k6);
+            let is_box = self.s.m.cmp(c, pred::EQ, pair, k4);
+            let none = self.s.m.i32(bvh::NONE);
+            for k in 0..4 {
+                let miss = self.s.m.i32(bvh::MISS[k].to_bits());
+                let r = self.s.m.select(c, is_box, none, miss);
+                self.write(inst, Reg::V(dst + k as u8), r, guard);
+            }
+            return Ok(());
+        }
         let c = self.cur;
         let at = match nodes {
             BvhNodes::Resource => {

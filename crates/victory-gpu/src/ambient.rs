@@ -51,6 +51,9 @@ pub(crate) enum Role {
     /// Adds the lamps' light to what the air scatters (the last program
     /// that writes that volume before it is summed up along the view).
     Air,
+    /// Resolves the traced reflections (`CS_RaytracingResolve_*`, one per
+    /// kind of material) into the picture's reflected light.
+    Reflect,
 }
 
 /// The program's part in this, by its name in the container.
@@ -62,6 +65,8 @@ pub(crate) fn role(container: &[u8]) -> Option<Role> {
         Some(Role::Radiance)
     } else if has(b"CS_AccumulateLocalLightInscatteringVolume") {
         Some(Role::Air)
+    } else if has(b"CS_RaytracingResolve_") {
+        Some(Role::Reflect)
     } else {
         None
     }
@@ -81,6 +86,23 @@ pub(crate) const AIR: (u8, u32) = (1, 32);
 /// there; the colour G-buffer has the iris). Bounded by a multiple of the
 /// light around (`VICTORY_AMBIENT_GLOSS=<multiple>`; 0: as the title has it).
 pub(crate) const GLOSS: (u8, u32) = (1, 192);
+
+/// Where the reflection resolve writes the reflected light (R11G11B10_FLOAT,
+/// half the picture's size). With no ray hitting anything (the structures
+/// are not built: `victory_shader::emit::rays_miss`) every surface reflects
+/// the sky probe, indoors too: rooms sheened blue-white, glints that the
+/// bloom spread over the screen. Bounded by a multiple of the light around
+/// (`VICTORY_AMBIENT_REFLECT=<multiple>`, 2; 0: as the title has it).
+pub(crate) const REFLECT: (u8, u32) = (1, 48);
+
+/// The multiple of the light around the reflected light may have.
+fn reflect() -> f32 {
+    static REFLECT: OnceLock<f32> = OnceLock::new();
+    *REFLECT.get_or_init(|| {
+        let set = std::env::var("VICTORY_AMBIENT_REFLECT").unwrap_or_default();
+        set.trim().parse::<f32>().ok().filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(2.0)
+    })
+}
 
 /// The multiple of the light around the glossy light may have.
 fn gloss() -> f32 {
@@ -613,10 +635,15 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     if role == Role::Air && (constant > 0.0 || air() == 0.0) {
         return false;
     }
-    static SAID: Mutex<u32> = Mutex::new(0);
+    if role == Role::Reflect && (constant > 0.0 || reflect() == 0.0) {
+        return false;
+    }
+    // (Twice for each role.)
+    static SAID: Mutex<[u32; 4]> = Mutex::new([0; 4]);
     {
         let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
-        if *said < 4 {
+        let said = &mut said[role as usize];
+        if *said < 2 {
             *said += 1;
             tracing::info!(?role, size = ?views.size, level, constant, "a stand-in for the indirect light");
         }
@@ -662,6 +689,10 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
                 run(&pass.keep, 8, 9, 1);
                 run(&pass.mean, 1, 1, 1);
                 KEPT.store(true, Ordering::Relaxed);
+            }
+            Role::Reflect => {
+                l.SetComputeRoot32BitConstant(0, reflect().to_bits(), 10);
+                run(&pass.gloss, views.size[0].div_ceil(8), views.size[1].div_ceil(8), 1);
             }
             Role::Air => run(&pass.air, views.size[0].div_ceil(8), views.size[1].div_ceil(8), views.slices.div_ceil(2)),
             Role::Resolve => {

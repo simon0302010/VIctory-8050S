@@ -2984,7 +2984,7 @@ impl State {
     /// The stand-in for the indirect light after a dispatch of `p`
     /// (`crate::ambient`). Whether it recorded anything.
     fn ambient(&self, list: &HostList, p: &HostPipeline, role: crate::ambient::Role) -> bool {
-        use crate::ambient::{AIR, DEPTH, GLOSS, LIGHT, RADIANCE, Role, Views};
+        use crate::ambient::{AIR, DEPTH, GLOSS, LIGHT, RADIANCE, REFLECT, Role, Views};
         let Some(t) = p.stages.first().map(|s| s.translated()) else {
             return false;
         };
@@ -2993,11 +2993,20 @@ impl State {
             Role::Resolve => LIGHT,
             Role::Radiance => RADIANCE,
             Role::Air => AIR,
+            // (The variants for the kinds of material have it at other
+            // places of the table; each writes one image only.)
+            Role::Reflect => {
+                let mut uavs = t.used.iter().filter(|u| u.kind == ResourceType::Uav && u.root == RootType::Table);
+                match (uavs.next(), uavs.next()) {
+                    (Some(u), None) => (u.slot, u.table_offset_dwords),
+                    _ => REFLECT,
+                }
+            }
         };
         let image = entry(ResourceType::Uav, at);
         let depth = match role {
             Role::Resolve => entry(ResourceType::Srv, DEPTH),
-            Role::Radiance | Role::Air => image,
+            Role::Radiance | Role::Air | Role::Reflect => image,
         };
         let (Some((of, image)), Some((seen, depth))) = (image, depth) else {
             once!(?role, "no stand-in for the indirect light: other tables");
@@ -3015,7 +3024,7 @@ impl State {
             Role::Resolve => entry(ResourceType::Uav, GLOSS)
                 .filter(|(g, _)| g.Format.0 == 26 && (g.Width, g.Height) == (of.Width, of.Height))
                 .map(|(_, view)| view),
-            Role::Radiance | Role::Air => None,
+            Role::Radiance | Role::Air | Role::Reflect => None,
         };
         crate::ambient::after(list, role, &Views {
             image,
@@ -4321,6 +4330,14 @@ impl State {
         }
         if kind == DISPATCH {
             self.buffers_written();
+            // (The reflection resolves are dispatched this way.)
+            if let Some(role) = p.stages.first().and_then(|s| s.shader.ambient)
+                && crate::ambient::on()
+                && self.ambient(list, &p, role)
+            {
+                self.host_pipeline = 0;
+                self.host_roots[1] = 0;
+            }
         } else {
             self.drew(list, Some(p));
         }
