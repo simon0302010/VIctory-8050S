@@ -2084,7 +2084,51 @@ fn placeholder(block: usize) -> bool {
             std::ptr::null_mut(),
         )
     };
-    status >= 0 && region.region_type & PLACEHOLDER_RESERVATION != 0
+    if status < 0 {
+        // Wine has no MemoryRegionInformationEx (and leaves MemoryRegion-
+        // Information's type 0): the runtime's own word, then.
+        return in_placeholders(block * BLOCK);
+    }
+    region.region_type & PLACEHOLDER_RESERVATION != 0
+}
+
+/// The placeholder reservations the runtime made, by start: their ends.
+/// Under Wine the system cannot say what is a placeholder, so no hole was
+/// ever known for one ([`known_holes`] did nothing): every asking put a
+/// `VirtualQuery` to Windows for every hole of the page pool, 240,000 a
+/// second in the intro, each under Wine's process-wide `virtual_mutex`
+/// (2026-11-29). Inside such a reservation pages come only by the runtime's
+/// mappings, which it tells.
+static PLACEHOLDERS: std::sync::Mutex<std::collections::BTreeMap<usize, usize>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+fn in_placeholders(at: usize) -> bool {
+    let ranges = PLACEHOLDERS.lock().unwrap_or_else(|e| e.into_inner());
+    ranges.range(..=at).next_back().is_some_and(|(_, &end)| at < end)
+}
+
+/// The runtime reserved `[at, at + len)` as a placeholder (pages come only
+/// by mapping views into it).
+pub fn title_placeholders(at: usize, len: usize) {
+    if len == 0 {
+        return;
+    }
+    PLACEHOLDERS.lock().unwrap_or_else(|e| e.into_inner()).insert(at, at.saturating_add(len));
+}
+
+/// What [`title_placeholders`] noted in `[at, at + len)` (no length: the
+/// reservation at `at`) is gone.
+fn placeholders_gone(at: usize, len: usize) {
+    let mut ranges = PLACEHOLDERS.lock().unwrap_or_else(|e| e.into_inner());
+    if len == 0 {
+        ranges.remove(&at);
+        return;
+    }
+    let end = at.saturating_add(len);
+    let hit: Vec<usize> = ranges.iter().filter(|&(&s, &e)| s < end && e > at).map(|(&s, _)| s).collect();
+    for s in hit {
+        ranges.remove(&s);
+    }
 }
 
 /// The runtime gave the title memory at `[at, at + len)`, allocated or
@@ -2117,12 +2161,9 @@ pub(crate) fn look_at_holes() {
         FROM.store(part.last().map_or(0, |b| b + 1), std::sync::atomic::Ordering::Relaxed);
         part
     };
-    let mut until = 0;
+    let mut regions = Regions::new();
     for block in blocks {
-        if block >= until {
-            until = uncommitted_end(block);
-        }
-        if block >= until {
+        if !regions.uncommitted(block) {
             // (Or unmapped memory was mapped since the part was taken: told
             // already, and forgotten.)
             let g = guards();
@@ -2760,15 +2801,10 @@ fn guard(start: usize, end: usize) -> Option<Vec<usize>> {
         }
     };
     let mut came: Vec<(usize, bool)> = Vec::new();
-    let mut uncommitted_until = first;
+    let mut regions = Regions::new();
     for block in unsure {
         // One question for the blocks of a region.
-        if block >= uncommitted_until {
-            uncommitted_until = uncommitted_end(block);
-            #[cfg(feature = "diagnostics")]
-            tally(9, 1);
-        }
-        if block >= uncommitted_until {
+        if !regions.uncommitted(block) {
             // The hole may have been given up, and its address be the
             // title's heap's, or code's, now: not ours to guard.
             came.push((block, is_view(block * BLOCK, (block + 1) * BLOCK)));
@@ -2945,7 +2981,7 @@ fn protect_run(g: &Guards, from: usize, to: usize, claims: &mut Claims) {
 /// `VICTORY_GUARD_HOLES=0` looks at the first address only, as before.
 fn is_view(start: usize, end: usize) -> bool {
     use windows_sys::Win32::System::Memory::{
-        MEM_COMMIT, MEM_MAPPED, MEMORY_BASIC_INFORMATION, VirtualQuery,
+        MEM_COMMIT, MEM_MAPPED, MEMORY_BASIC_INFORMATION,
     };
     static HOLES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let holes = *HOLES.get_or_init(|| std::env::var_os("VICTORY_GUARD_HOLES").is_none_or(|v| v != "0"));
@@ -2954,7 +2990,7 @@ fn is_view(start: usize, end: usize) -> bool {
         // SAFETY: plain data filled in by the query.
         let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
         // SAFETY: a valid out pointer of the right size.
-        let n = unsafe { VirtualQuery(at as *const _, &mut info, size_of_val(&info)) };
+        let n = crate::vq::query(at as *const _, &mut info);
         if n == 0 {
             return false;
         }
@@ -3124,20 +3160,15 @@ fn protect_here(g: &Guards, from: usize, to: usize) {
         note(g, from, to);
         return;
     }
-    let mut uncommitted_until = from;
+    let mut regions = Regions::new();
     for block in from..to {
         // (Not one question a block of a region that is not there.)
-        if block >= uncommitted_until && set(block, block + 1) {
+        if !(regions.from <= block && block < regions.until && regions.uncommitted) && set(block, block + 1) {
             note(g, block, block + 1);
             continue;
         }
         PROTECTED.clear(block);
-        if block >= uncommitted_until {
-            uncommitted_until = uncommitted_end(block);
-            #[cfg(feature = "diagnostics")]
-            tally(9, 1);
-        }
-        if block < uncommitted_until {
+        if regions.uncommitted(block) {
             g.absent.insert(block);
             if known_holes() && placeholder(block) {
                 g.held.insert(block);
@@ -3146,21 +3177,84 @@ fn protect_here(g: &Guards, from: usize, to: usize) {
     }
 }
 
-/// The end (exclusive) of the whole uncommitted blocks starting at `block`.
-fn uncommitted_end(block: usize) -> usize {
-    use windows_sys::Win32::System::Memory::{
-        MEM_FREE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, VirtualQuery,
-    };
-    // SAFETY: plain data filled in by the query.
-    let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
-    // SAFETY: a valid out pointer of the right size.
-    let n = unsafe { VirtualQuery((block * BLOCK) as *const _, &mut info, size_of_val(&info)) };
-    if n != 0 && matches!(info.State, MEM_RESERVE | MEM_FREE) {
-        (info.BaseAddress as usize).saturating_add(info.RegionSize) / BLOCK
-    } else {
-        block
+/// One answer of Windows per region of memory, for loops that walk blocks
+/// upward: whether a block is wholly uncommitted (reserved or free), as
+/// [`uncommitted_end`] tells, without asking again for the blocks of a
+/// committed region either. Asking block by block was 100,000-240,000
+/// `VirtualQuery` calls a second in the intro, each under Wine's process-wide
+/// `virtual_mutex` (2026-11-29).
+struct Regions {
+    from: usize,
+    until: usize,
+    uncommitted: bool,
+}
+
+impl Regions {
+    fn new() -> Regions {
+        Regions { from: 0, until: 0, uncommitted: false }
+    }
+
+    #[track_caller]
+    fn uncommitted(&mut self, block: usize) -> bool {
+        #[cfg(feature = "diagnostics")]
+        let caller = std::panic::Location::caller();
+        // A block the title's views show whole is committed: the runtime's
+        // own record says so (the page pool is 64 KiB views, a region each
+        // for Windows, so one answer per region was still one per block).
+        if crate::inplace::all_shown(block * BLOCK, BLOCK) {
+            return false;
+        }
+        if block < self.from || block >= self.until {
+            let (until, uncommitted) = region_of(block);
+            #[cfg(feature = "diagnostics")]
+            {
+                static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                if N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 100_000 == 0 {
+                    use windows_sys::Win32::System::Memory::MEMORY_BASIC_INFORMATION;
+                    // SAFETY: plain data filled in by the query.
+                    let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+                    crate::vq::query((block * BLOCK) as *const _, &mut info);
+                    tracing::info!(
+                        at = format_args!("{:#x}", block * BLOCK),
+                        base = format_args!("{:p}", info.BaseAddress),
+                        size = format_args!("{:#x}", info.RegionSize),
+                        allocation = format_args!("{:p}", info.AllocationBase),
+                        state = format_args!("{:#x}", info.State),
+                        kind = format_args!("{:#x}", info.Type),
+                        protect = format_args!("{:#x}", info.Protect),
+                        prev = format_args!("{:#x}..{:#x}", self.from * BLOCK, self.until * BLOCK),
+                        line = caller.line(),
+                        "a region asked about (1 in 100,000)"
+                    );
+                }
+            }
+            (self.from, self.until, self.uncommitted) = (block, until, uncommitted);
+            #[cfg(feature = "diagnostics")]
+            tally(9, 1);
+        }
+        self.uncommitted
     }
 }
+
+/// The region `block` begins in: the first block past what one answer tells
+/// of, and whether the blocks up to it are wholly uncommitted.
+fn region_of(block: usize) -> (usize, bool) {
+    use windows_sys::Win32::System::Memory::{MEM_FREE, MEM_RESERVE, MEMORY_BASIC_INFORMATION};
+    // SAFETY: plain data filled in by the query.
+    let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+    if crate::vq::query((block * BLOCK) as *const _, &mut info) == 0 {
+        return (block + 1, false);
+    }
+    let end = (info.BaseAddress as usize).saturating_add(info.RegionSize) / BLOCK;
+    let uncommitted = matches!(info.State, MEM_RESERVE | MEM_FREE);
+    if end <= block {
+        // The region ends inside the block: the block is not wholly
+        // uncommitted (as before), and the next one is asked about anew.
+        return (block + 1, false);
+    }
+    (end, uncommitted)
+}
+
 
 /// Gives write access back to the guarded blocks of `[start, end)` and
 /// notes them written; how many there were. The same physical pages at
@@ -3569,12 +3663,12 @@ fn came_back(at: usize, write: bool) -> bool {
 /// Whether `at` is in a committed page of a view that can be read.
 fn readable_view(at: usize) -> bool {
     use windows_sys::Win32::System::Memory::{
-        MEM_COMMIT, MEM_MAPPED, MEMORY_BASIC_INFORMATION, PAGE_READONLY, PAGE_READWRITE, VirtualQuery,
+        MEM_COMMIT, MEM_MAPPED, MEMORY_BASIC_INFORMATION, PAGE_READONLY, PAGE_READWRITE,
     };
     // SAFETY: plain data filled in by the query.
     let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
     // SAFETY: a valid out pointer of the right size.
-    let n = unsafe { VirtualQuery(at as *const _, &mut info, size_of_val(&info)) };
+    let n = crate::vq::query(at as *const _, &mut info);
     n != 0
         && info.State == MEM_COMMIT
         && info.Type == MEM_MAPPED
@@ -3684,6 +3778,7 @@ pub fn title_memory_unmapping(at: usize, len: usize) {
 /// was noted of its blocks (guarded, clean, absent) would be taken for true
 /// of the next memory at the address.
 pub fn title_memory_freed(at: usize, len: usize) {
+    placeholders_gone(at, len);
     if len != 0 {
         forget_views(at / BLOCK, at.saturating_add(len).div_ceil(BLOCK));
     } else if VIEWS.any(at / BLOCK, at / BLOCK + 1) {
@@ -3721,12 +3816,12 @@ pub fn title_memory_freed(at: usize, len: usize) {
 
 /// The end of the allocation at `at`, if `inside` lies in it; else `at`.
 fn allocation_end(at: usize, inside: usize) -> usize {
-    use windows_sys::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, VirtualQuery};
+    use windows_sys::Win32::System::Memory::{MEMORY_BASIC_INFORMATION};
     let ask = |address: usize| {
         // SAFETY: plain data filled in by the query.
         let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
         // SAFETY: a valid out pointer of the right size.
-        let n = unsafe { VirtualQuery(address as *const _, &mut info, size_of_val(&info)) };
+        let n = crate::vq::query(address as *const _, &mut info);
         (n != 0 && info.AllocationBase as usize == at)
             .then(|| (info.BaseAddress as usize).saturating_add(info.RegionSize))
     };
@@ -3892,7 +3987,7 @@ pub(crate) fn install() {
 /// set.
 fn rearm_guard(at: Option<usize>) -> bool {
     use windows_sys::Win32::System::Memory::{
-        MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_GUARD, VirtualProtect, VirtualQuery,
+        MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_GUARD, VirtualProtect,
     };
     let done = at.is_some_and(|at| {
         let page = at / KERNEL_PAGE * KERNEL_PAGE;
@@ -3902,7 +3997,7 @@ fn rearm_guard(at: Option<usize>) -> bool {
         // SAFETY: valid out pointers of the right size; the protection change is of one page, and
         // only if that page is committed.
         unsafe {
-            VirtualQuery(page as *const _, &mut info, size_of_val(&info)) != 0
+            crate::vq::query(page as *const _, &mut info) != 0
                 && info.State == MEM_COMMIT
                 && VirtualProtect(page as *const _, KERNEL_PAGE, info.Protect | PAGE_GUARD, &mut old) != 0
         }
@@ -3930,12 +4025,12 @@ fn not_rearmed(at: Option<usize>) {
 /// Whether `at` is committed read-write memory now.
 fn writable(at: usize) -> bool {
     use windows_sys::Win32::System::Memory::{
-        MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_READWRITE, VirtualQuery,
+        MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_READWRITE,
     };
     // SAFETY: plain data filled in by the query.
     let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
     // SAFETY: a valid out pointer of the right size.
-    let n = unsafe { VirtualQuery(at as *const _, &mut info, size_of_val(&info)) };
+    let n = crate::vq::query(at as *const _, &mut info);
     n != 0 && info.State == MEM_COMMIT && info.Protect == PAGE_READWRITE
 }
 
@@ -4136,7 +4231,7 @@ mod tests {
         // SAFETY: plain data the query fills in.
         unsafe {
             let mut info: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
-            VirtualQuery(at as *const _, &mut info, size_of_val(&info));
+            crate::vq::query(at as *const _, &mut info);
             info.Protect
         }
     }
@@ -5976,7 +6071,7 @@ mod rearm_tests {
         assert!(rearm_guard(Some(page)));
         let mut info = MEMORY_BASIC_INFORMATION::default();
         // SAFETY: a valid out pointer of the right size.
-        assert_ne!(unsafe { VirtualQuery(page as *const _, &mut info, size_of_val(&info)) }, 0);
+        assert_ne!(crate::vq::query(page as *const _, &mut info), 0);
         assert_ne!(info.Protect & PAGE_GUARD, 0, "a committed page is guarded again");
         // SAFETY: our page; decommitted, it is reserved and not committed.
         unsafe { VirtualFree(page as *mut _, 4096, MEM_DECOMMIT) };

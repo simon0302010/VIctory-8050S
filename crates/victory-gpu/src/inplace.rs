@@ -179,7 +179,7 @@ fn place_grouped(device: &ID3D12Device, start: u64, at: u64, bytes: u64) -> Opti
             // SAFETY: plain data filled in by the query.
             let mut info: mem::MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
             // SAFETY: a valid out pointer of the right size.
-            if unsafe { mem::VirtualQuery(at as *const c_void, &mut info, size_of_val(&info)) } == 0 {
+            if crate::vq::query(at as *const c_void, &mut info) == 0 {
                 return None;
             }
             let (run_start, run_end) = (info.BaseAddress as u64, info.BaseAddress as u64 + info.RegionSize as u64);
@@ -701,6 +701,13 @@ fn cover_in(views: &BTreeMap<usize, (usize, usize, u64)>, at: usize, len: usize)
     if one { Cover::Run(first.0, first.1) } else { Cover::Scattered }
 }
 
+/// Whether views of the title's pages show all of `[at, at + len)` now (as
+/// the runtime told them: such memory is committed, whatever Windows would
+/// be asked).
+pub(crate) fn all_shown(at: usize, len: usize) -> bool {
+    matches!(cover(at, len), Cover::Run(..) | Cover::Scattered)
+}
+
 /// [`Cover`] of `[at, at + len)` by the title's views as they are now.
 pub(crate) fn cover(at: usize, len: usize) -> Cover {
     cover_in(&views().views, at, len)
@@ -817,7 +824,7 @@ pub(crate) fn private_whole(at: usize, len: usize) -> bool {
     // SAFETY: plain data filled in by the query.
     let mut info: mem::MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
     // SAFETY: a valid out pointer of the right size.
-    let n = unsafe { mem::VirtualQuery(at as *const c_void, &mut info, size_of_val(&info)) };
+    let n = crate::vq::query(at as *const c_void, &mut info);
     n != 0
         && info.State == mem::MEM_COMMIT
         && info.Type == mem::MEM_PRIVATE
@@ -1352,7 +1359,7 @@ fn kind_of(at: usize, len: usize, known: &mut Vec<(usize, usize)>) -> usize {
     // SAFETY: plain data filled in by the query.
     let mut info: mem::MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
     // SAFETY: a valid out pointer of the right size.
-    let n = unsafe { mem::VirtualQuery(at as *const c_void, &mut info, size_of_val(&info)) };
+    let n = crate::vq::query(at as *const c_void, &mut info);
     if n == 0 {
         return 5;
     }
