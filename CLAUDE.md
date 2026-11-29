@@ -45,6 +45,23 @@ decided, update the relevant section here **and** the README, then commit.
   The other own shaders with RWByteAddressBuffer (lightprobe.rs,
   indirect.rs) may fail the same way if they are used.
 
+- **Picture hunt (2026-11-29 night).** User: noise everywhere, textures
+  flicker, surfaces go black, tiny lights bloom over the whole screen
+  ("disco lights"); always so, not from the window change. Kitchen of the
+  city bench save (linux/bench-city.sh; it loads indoors or on the porch).
+  VICTORY_DUMP_TARGETS now logs NaN/Inf/huge counts of every float target
+  ("a float target's bad values"). Frame 2600: the scene colour (1280x720
+  f10, largest 240) and the output have none; a 640x360 R16G16_FLOAT written
+  by CS_RayBudgeting_Fill / CS_RayPrePass_Alpha / RayBinning /
+  DeferredFallbacksAlpha_SkyProbe and read by CS_TemporalResolve1_Alpha
+  holds Inf in blocks (bvh::MISS returns t = inf: maybe just misses).
+  Shader names: `strings` on logs/shaders/<hash>.compute.dxil.
+- **Ray-tracing test (user allowed, run-1795979975, the --rt switches;
+  only VICTORY_BVH_BUILDER exists in this fork):** no hang, no GPU fault,
+  builder runs (53 pipelines), but 113 ms/frame median (vs ~45) and the
+  player's face turns black when facing the camera. Daylight porch looks
+  alike with and without. Not a default.
+
 ## 0000000. RESULTS (2026-11-29 afternoon): intro 47.7-50.5 -> 39.6-41.8 ms a frame
 
 New Linux defaults (apps/victory/src/main.rs, all env-overridable): VICTORY_THIN=1,

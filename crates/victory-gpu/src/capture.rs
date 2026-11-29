@@ -506,6 +506,7 @@ fn dump_one(
             };
             tracing::info!(?resource, depths = ?most(depths), top_bytes = ?most(tops), "24-bit depth plane values (value, texels)");
         }
+        bad_values(frame, i, resource, f.Format.0 as u32, f.Width as usize, f.Height as usize, pitch, rows);
         if let Some(rgba) = to_rgba(f.Format.0 as u32, f.Width as usize, f.Height as usize, pitch, rows) {
             let name = format!(
                 "frame-{frame}-{i:02}-{resource:?}-{}x{}-f{}",
@@ -599,11 +600,76 @@ fn stencil_values(
     }
 }
 
+/// For a float target dumped by [`dump_one`]: how many of its values are
+/// NaN, infinite, or huge (over 60,000: a firefly a bloom spreads over the
+/// screen), and the largest finite one. Logged for every float target.
+#[allow(clippy::too_many_arguments)]
+fn bad_values(frame: u64, i: usize, resource: crate::object::This, format: u32, w: usize, h: usize, pitch: usize, rows: &[u8]) {
+    // (bytes a texel, channels, half floats)
+    let (bytes, channels, halves) = match format {
+        2 => (16, 4, false),
+        10 => (8, 4, true),
+        16 => (8, 2, false),
+        34 => (4, 2, true),
+        41 => (4, 1, false),
+        54 => (2, 1, true),
+        26 => (4, 3, false),
+        _ => return,
+    };
+    let (mut nan, mut inf, mut huge, mut most, mut texels_bad) = (0u64, 0u64, 0u64, 0f32, 0u64);
+    let mut first: Option<(usize, usize)> = None;
+    for y in 0..h {
+        let row = &rows[y * pitch..];
+        for x in 0..w {
+            let mut bad = false;
+            for c in 0..channels {
+                let v = if format == 26 {
+                    let at = x * 4;
+                    let word = u32::from_le_bytes([row[at], row[at + 1], row[at + 2], row[at + 3]]);
+                    match c {
+                        0 => small_float(word & 0x7ff, 6),
+                        1 => small_float((word >> 11) & 0x7ff, 6),
+                        _ => small_float(word >> 22, 5),
+                    }
+                } else if halves {
+                    let at = x * bytes + c * 2;
+                    half(u16::from_le_bytes([row[at], row[at + 1]]))
+                } else {
+                    let at = x * bytes + c * 4;
+                    f32::from_le_bytes([row[at], row[at + 1], row[at + 2], row[at + 3]])
+                };
+                if v.is_nan() {
+                    nan += 1;
+                    bad = true;
+                } else if v.is_infinite() {
+                    inf += 1;
+                    bad = true;
+                } else {
+                    if v.abs() > 60_000.0 {
+                        huge += 1;
+                        bad = true;
+                    }
+                    most = most.max(v.abs());
+                }
+            }
+            if bad {
+                texels_bad += 1;
+                first.get_or_insert((x, y));
+            }
+        }
+    }
+    tracing::info!(
+        frame, i, ?resource, format, w, h, nan, inf, huge, texels_bad, largest_finite = most, ?first,
+        "a float target's bad values (VICTORY_DUMP_TARGETS)"
+    );
+}
+
 fn half(h: u16) -> f32 {
     let (sign, exp, man) = ((h >> 15) as u32, ((h >> 10) & 0x1f) as i32, (h & 0x3ff) as f32);
     let v = match exp {
         0 => man * 2f32.powi(-24),
-        31 => f32::INFINITY,
+        31 if man == 0.0 => f32::INFINITY,
+        31 => f32::NAN,
         e => (1.0 + man / 1024.0) * 2f32.powi(e - 15),
     };
     if sign == 1 { -v } else { v }
@@ -615,7 +681,8 @@ fn small_float(bits: u32, man: u32) -> f32 {
     let (exp, m) = ((bits >> man) & 0x1f, (bits & ((1 << man) - 1)) as f32);
     match exp {
         0 => m / (1 << man) as f32 * 2f32.powi(-14),
-        31 => f32::INFINITY,
+        31 if m == 0.0 => f32::INFINITY,
+        31 => f32::NAN,
         e => (1.0 + m / (1 << man) as f32) * 2f32.powi(e as i32 - 15),
     }
 }
