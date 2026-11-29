@@ -34,6 +34,19 @@ Goal given: copy less, need less memory, intro at a stable 30 fps.
   defaults): copies of the same memory in several windows go stale. Window
   memory is 90% over holes or uncommitted memory (census): the right fix is
   windows that skip unmapped/uncommitted parts, not a finer grid.
+- linux/wine/0003 (ntdll.so): map_view/unmap_view server requests sent
+  without virtual_mutex held (view kept in the client list meanwhile; image
+  and system views unchanged). Built from the prepared tree
+  (`make dlls/ntdll/ntdll.so` in upstream-src/ge-proton/build-server, then
+  strip) and installed ONLY in the test copy
+  `GE-Proton11-14-x86_64-victory-test` (unmodified rebuilt ntdll.so ran the
+  intro fine first). Intro on it: submit thread futex sleeps 10,621 -> 3,454/s
+  (with the holes fix), main thread 2,226 -> 1,076/s; frame time unchanged
+  (49 ms); no errors. Hypothesis: it removes whole-process freezes while
+  driving (a slow server round trip under virtual_mutex blocks every thread's
+  memory calls and faults). To use it for a run: set `proton = .../
+  GE-Proton11-14-x86_64-victory-test` in ~/.config/victory-sandbox/settings
+  (restore afterwards); check with linux/perf/catch-stalls.sh on a drive.
 - Next candidates: (1) fewer wineserver round trips for page-pool view
   maps (an ntdll.so patch: cache get_mapping_info per section handle, or
   map/unmap notifications without a reply; ntdll.so builds from the same

@@ -1,0 +1,70 @@
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -3840,19 +3840,34 @@
+     res = map_file_into_view( view, unix_handle, 0, size, offset.QuadPart, vprot, needs_close );
+     if (res == STATUS_SUCCESS)
+     {
++        void *view_base = view->base;
++
+         /* file mappings must always be accessible */
+         mprotect_range( view->base, view->size, VPROT_COMMITTED, 0 );
+ 
++        /* VIctory (linux/wine/0003): the view is the server's to know, not
++         * to wait for under virtual_mutex: a round trip under it blocks every
++         * thread's queries, protection changes and faults meanwhile. The
++         * address is taken in our views already, so nothing else maps there. */
++        server_leave_uninterrupted_section( &virtual_mutex, &sigset );
+         SERVER_START_REQ( map_view )
+         {
+             req->mapping = wine_server_obj_handle( handle );
+             req->access  = access;
+-            req->base    = wine_server_client_ptr( view->base );
++            req->base    = wine_server_client_ptr( view_base );
+             req->size    = size;
+             req->start   = offset.QuadPart;
+             res = wine_server_call( req );
+         }
+         SERVER_END_REQ;
++        server_enter_uninterrupted_section( &virtual_mutex, &sigset );
++        if (NT_SUCCESS(res))
++        {
++            *addr_ptr = view_base;
++            *size_ptr = size;
++        }
++        else if ((view = find_view( view_base, 0 ))) delete_view( view );
++        goto done;
+     }
+     else ERR( "mapping %p %lx %s failed\n", view->base, size, wine_dbgstr_longlong(offset.QuadPart) );
+ 
+@@ -6961,6 +6976,31 @@
+         }
+     }
+ 
++    if (!(view->protect & (SEC_IMAGE | VPROT_SYSTEM)))
++    {
++        /* VIctory (linux/wine/0003): the server is told without virtual_mutex
++         * held; the view stays in our list meanwhile, so its address is not
++         * mapped again before it goes. */
++        void *view_base = view->base;
++
++        server_leave_uninterrupted_section( &virtual_mutex, &sigset );
++        SERVER_START_REQ( unmap_view )
++        {
++            req->base = wine_server_client_ptr( view_base );
++            status = wine_server_call( req );
++        }
++        SERVER_END_REQ;
++        server_enter_uninterrupted_section( &virtual_mutex, &sigset );
++        if (!status)
++        {
++            if (!(view = find_view( view_base, 0 )) || view->base != view_base) status = STATUS_NOT_MAPPED_VIEW;
++            else if (flags & MEM_PRESERVE_PLACEHOLDER) free_pages_preserve_placeholder( view, view->base, view->size );
++            else delete_view( view );
++        }
++        else FIXME( "failed to unmap %p %x\n", view_base, status );
++        goto done;
++    }
++
+     SERVER_START_REQ( unmap_view )
+     {
+         req->base = wine_server_client_ptr( view->base );
