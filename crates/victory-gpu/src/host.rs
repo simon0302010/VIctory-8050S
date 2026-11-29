@@ -5086,6 +5086,17 @@ impl Host {
         if fetch.is_none() {
             *fetch = self.make_relay_fetch();
         }
+        // Diagnostics, to measure what landing costs (`VICTORY_LAND_SKIP_CARD=1`:
+        // nothing of copies in the card's memory comes back; the title reads
+        // stale bytes wherever shaders wrote them).
+        #[cfg(feature = "diagnostics")]
+        {
+            static SKIP: OnceLock<bool> = OnceLock::new();
+            if *SKIP.get_or_init(|| std::env::var_os("VICTORY_LAND_SKIP_CARD").is_some_and(|v| v == "1")) {
+                pieces.clear();
+                spills.clear();
+            }
+        }
         // Every piece out of the spill: they hold what the flights left, read
         // right behind them on the card; nothing is fetched.
         let spilled = !pieces.is_empty() && spills.len() == pieces.len() && spills.iter().all(Option::is_some);

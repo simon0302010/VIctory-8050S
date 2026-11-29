@@ -51,7 +51,27 @@ How it was found (method worth reusing):
   84.5 (run-1795905615) and 76.1 (run-1795898909); single frames over 100 ms
   6.0% (13.1%, 8.5%); over 500 ms 4 (10, 10), two of them while loading, one
   1.7 s stall 5 s before the close. No errors.
-- Next ideas: landing latency (fetch on the copy queue, landing jobs), our
+- **Unattended session after the drive (2026-11-29 evening)**, all on
+  `main`: city profile (perfcity) showed the game CPU-bound (12.5 of 16
+  hardware threads; translation 2.8 cores, title 5, its dstorage thread 0.9).
+  Done: list-call timing only with VICTORY_CALL_TIMES/MARKS/timeline; marks
+  only with the cargo feature `marks`; buffer lookups remembered per 16 MiB
+  region (shadow.rs REGIONS); SipHash maps -> AddressHash; small heap blocks
+  in 16 striped lists before Wine's heap (heap.rs, VICTORY_SMALL_CACHE=0;
+  ntdll heap was 8-18% of submit/relay/records threads); the once-a-second
+  sweep spread over submissions and the texture table scanned 8,192 at a time
+  (resource::let_go_idle took 13 ms under the table's lock). Intro after:
+  38.6-39.9 ms, CPU/frame 385-395 ms (397 before): small in the intro, meant
+  for the city (not measurable without the user).
+- Measured ceilings: VICTORY_LAND_SKIP_CARD=1 (diagnostics, new: card copies'
+  writes never land) gives 35.5-36.0 ms: landing costs ~3.5-4 ms of the frame
+  (the title polls fences set after landing). VICTORY_WINDOWS_BAR_MB=1024/2048:
+  no change. Frame pacing is not quantized (VICTORY_TIMER_LOG bands spread
+  28-70 ms). Wine priorities do nothing (RLIMIT_NICE): renicing the bulk
+  threads would have to come from victory-sandbox (idea, not done).
+- Next ideas: landing only what the title's CPU reads (read guards, big and
+  risky; worth up to ~4 ms), card copies in GPU_UPLOAD memory read directly by
+  the relay instead of fetching (WC reads: speed unknown), landing latency (fetch on the copy queue, landing jobs), our
   compares on the card (2.9 ms), the user's city session to confirm.
 
 ## 000000. ANALYSIS (2026-11-29 midday): where 10+ ms per frame can come from
