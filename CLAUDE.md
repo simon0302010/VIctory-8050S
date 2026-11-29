@@ -127,6 +127,23 @@ decided, update the relevant section here **and** the README, then commit.
   raster LOD and fade in?). Test: vanishing objects with
   VICTORY_BVH_BUILDER=1. The RT test had 113 ms and black faces.
 
+- **Vanishing objects, ruled out (2026-11-30 night):** ray tracing on
+  (VICTORY_BVH_BUILDER=1, warm-up done for its cache key; 159 ms/frame, no
+  hang) still shows the porch tree nearly gone, then fading in (dither) with
+  a still camera: not the missing rays. dstorage is fast (204k requests:
+  submit-to-done median 1 ms, p99 90 ms, max 196, none failed:
+  VICTORY_DSTORAGE_LOG). XMemGetWorkingSetStatistics is never called by
+  this title (its "used = whole process" answer is not the cause); no
+  XMemAllocatePhysicalPages failure. In the user's last session the
+  texture queue never lacked room (0 passes refused, card at ~82%), yet
+  500-1,700 slots were due at every memory line ("oldest written" up to
+  1,114 frames ago) and thousands waited for their memory. Per frame only
+  ~35 MB of the 192 MB staging budget is used, so neither bytes nor room
+  hold them: next, count per pass why due slots are passed over (unmapped,
+  tabled, rechecks, budget) and time from "runtime mapped the memory" to
+  "uploaded". Also suspect: texture_slot_gone (memory unmapped for 3 s
+  makes the slot null: black) for textures the title moves.
+
 ## 0000000. RESULTS (2026-11-29 afternoon): intro 47.7-50.5 -> 39.6-41.8 ms a frame
 
 New Linux defaults (apps/victory/src/main.rs, all env-overridable): VICTORY_THIN=1,
