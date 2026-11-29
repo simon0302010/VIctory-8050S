@@ -193,7 +193,7 @@ enum Console {
 /// the median frame (linux/bench-scene.sh). `VICTORY_LINUX_DEFAULTS=0` leaves
 /// everything as upstream has it.
 #[cfg(windows)]
-const LINUX_DEFAULTS: [(&str, &str); 20] = [
+const LINUX_DEFAULTS: [(&str, &str); 21] = [
     // Title buffers of 1 MiB or more get copies in the card's memory, whose
     // changes the card itself finds (the compare, which Wine could not make
     // before): snapshots and CPU compares of what shaders wrote, 24 ms and
@@ -271,6 +271,13 @@ const LINUX_DEFAULTS: [(&str, &str); 20] = [
     ("VICTORY_PLACED_CUT", "1"),
     ("VICTORY_LATE_WAIT_LISTS", "512"),
     ("VICTORY_RELAY_COPY", "1"),
+    // The title's own upscaler instead of its FidelityFX (FSR4): the console
+    // FSR4 cannot load its prebuilt pipelines here ("falling back to NewBE")
+    // and its output flickered and combed: 2-3% of still pixels changed
+    // frame to frame against 0%, jagged speckled glass and window edges in
+    // the intro's cell where the title's own upscaler is clean; frame time
+    // the same (43 vs 44 ms). Softer. VICTORY_UPSCALER=7: FSR4 (2026-11-29).
+    ("VICTORY_UPSCALER", "6"),
 ];
 
 /// Sets [`LINUX_DEFAULTS`] that are unset, under Wine; returns those set.

@@ -83,6 +83,17 @@ decided, update the relevant section here **and** the README, then commit.
   another spot: needs a same-spot A/B. One title crash (+0x2215c35 null
   write while loading, frame ~1002, every-frame captures), not again.
 
+- **Upscaler (2026-11-29 night): VICTORY_UPSCALER=6 is a Linux default now**
+  (=7: the console FSR4, which logs "DeserializeComputePipelineStateX FAILED
+  ... falling back to NewBE" for every pass). Intro cell, same shot: FSR4
+  jagged speckled glass/window edges ("comb"), the title's own clean;
+  frame-to-frame change of still pixels 2.2-3% (FSR4) vs 0-0.3%; frames
+  43 vs 44 ms. City walk with it (every frame captured): remaining
+  black flips are thin wires/branches against the sky while moving; no
+  texture turning black was caught (the user's "textures stay black"
+  still needs a place to look). Glass rainbow dots: not looked at
+  separately (expected from FSR4 on transparent surfaces; check).
+
 ## 0000000. RESULTS (2026-11-29 afternoon): intro 47.7-50.5 -> 39.6-41.8 ms a frame
 
 New Linux defaults (apps/victory/src/main.rs, all env-overridable): VICTORY_THIN=1,
