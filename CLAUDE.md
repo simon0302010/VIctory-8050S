@@ -5,6 +5,95 @@ to build, run and measure it, everything found so far (with numbers), the
 traps, and the plan. Keep it current: when something is found, measured or
 decided, update the relevant section here **and** the README, then commit.
 
+## 0000000000. NIGHT SESSION (2026-11-30, unattended): what was found and done
+
+User's list for this session: everything in 000000000 below, plus (added
+during the night) the protagonist's phone screen in the intro, black
+flickers on her glass, glassy heavily reflecting eyeballs, "everything else
+that makes the intro look off".
+
+Done (on `main`, defaults):
+- **Renderer port 2's fallback looks at every changed heap page each frame**
+  (port_descriptors.rs check_budget/check_every; was 16 pages every 8
+  frames' asking). Full fallback found ~660 view records/frame the patched
+  stores miss (city, run fb1), ~80-100 of them in no draw's table (slots
+  shaders pick by index); 16 pages found ~200, the rest late or never.
+  Cost ~5 ms/frame on helper threads, frame time unchanged (55 vs 54).
+  The "writer" attribution in those log lines is the last guard fault on the
+  64 KiB block, not the record's writer (it named ucrtbase sse2_memmove and
+  the title's allocator free-list stores: data, not records). Texture-queue
+  backlog in the city did not change measurably (due 400-600 either way).
+- **Glossy light bounded after `CS_SpatialFilter*` too** (ambient.rs
+  Role::Filter, same bound VICTORY_AMBIENT_GLOSS as after the resolve). The
+  resolve's bound was undone by the filter (diner floor box: 3 after the
+  resolve, 11 after the filter, peaks 40, light around 0.5). Result, same
+  shot before/after: her eyes brown with a normal highlight instead of
+  blue-white glassy; diner floor sheen weaker. STAND-IN: the cause is rays
+  that all miss (no structures), so probes see the sky indoors.
+
+Found, not fixed (details for the next session):
+- **Phone screen (intro ~frames 1215-1400)**: the phone shows a Bink video:
+  `PS_BinkNoAlpha` (3bfe730f7e24ee1a) draws Y/Cr/Cb planes (R8, CPU-filled)
+  into a 736x1280 sRGB target every frame, and that target HAS the right
+  picture (ph5: "Driver account suspended"). No draw in frames 1300-1370
+  reads it (not by table, no placed view of its memory, its one SRV slot is
+  made right: VICTORY_HEAP_AUDIT). So the draw of the phone's screen itself
+  is missing or reads something else. Not the failed pipelines below (all
+  at startup). Next: find the phone-screen draw (box tracer at the screen's
+  pixel once the tracer is reliable, see tools), and what it samples.
+- **Device methods 0x1c8 / 0x218 always fail**: ~16k+ and ~2k+ calls, all
+  within 2 s at startup (log lines at powers of two, and now after a pause).
+  Their descriptions hold console ISA (word 5: RDNA code ending in
+  s_code_end), a register blob (word 1, 28 B; for 0x218 threads 8,8,1:
+  compute), a 20 B id/stage blob and a metadata table (word 7). A
+  precompiled-pipeline prewarm; the title then makes pipelines the normal
+  way. Upstream and DexNom don't implement them either.
+- **Disco lights**: the lit scene (RGBA16F) has NaN in ALPHA exactly at the
+  small lights (plasma globe, blue ceiling dot, red table light) and colour
+  values up to ~11,800; several float targets top out at exactly 10,000 (a
+  clamp). The 10,000 at the blue dot sits in a 1280x720 RGBA16F texture not
+  written in that frame (a history): a NaN weight in a temporal pass would
+  stick there. Colour packing is fine (v_cvt_pkrtz rounds toward zero).
+  Next: which pass writes NaN alpha (needs the reliable tracer).
+- **Glass black flickers**: in the phone shot her back glass has jagged black
+  patches near its rim in some frames (gf1 1222-1223, not 1245). The glass
+  shader (`PS_AlphaTransmission_dc8b9b7f`) reads a 480x272 R32F
+  "far-distance depth" from `CS_DownsampleFarDistanceTargetDepth`
+  (4e65e4280be47b4b) that is 57% NaN; the NaN regions are the indoor
+  surfaces, the finite ones where you see far through window/door; stays
+  with VICTORY_RDNA_FLOAT=0. Inputs before the pass looked clean. Not
+  resolved whether NaN there is the title's intent.
+- **Shadow mask clear**: the tiled-lighting shadow mask (7680x90 R32_UINT,
+  written by CS_GenerateShadowMasks*/CS_TraceShadowRays, read by all
+  VS_TiledLighting passes) is cleared with float +inf. vkd3d-proton converts
+  as PC D3D12 (saturate: 0xFFFFFFFF); if the console keeps the float's bits
+  (0x7F800000) the readers see something else. Untested.
+- **Ray tracing on (user's shots-city5)**: big black blotches on walls, bed,
+  the character. Lighting bugs (sky light/reflections indoors, lights through
+  walls and door slits: CS_TraceShadowRays' rays all miss) need working RT;
+  stand-ins only until then.
+
+Tools added (diagnostics builds):
+- `VICTORY_TRACE_BOX=x,y,w,h[,x,y,w,h...]` with VICTORY_TRACE_TARGET and
+  VICTORY_CAPTURE_FRAMES (+ VICTORY_BIND_CACHE=0, best with VICTORY_THIN=0):
+  a box of every traced texture after every draw/dispatch,
+  `traceboxes-<frame>.bin` (records: seq, resource, list, x, y, w, h, pitch,
+  format, rows), `TBOX <seq>` lines in the ops listing; VICTORY_TRACE_FORMAT
+  limits to one format. Analysis: job tmp tbox.py (copied to
+  linux/check/picture/tbox.py). CAVEAT: see below, results were unreliable
+  until the per-frame buffer fix.
+- Ops listing: targets carry `mem <title address>`; clears listed as
+  `CLEAR RTV <res> <w>x<h> f<fmt> color [...] bits [...]`.
+- `VICTORY_HEAP_AUDIT=1` (+ `VICTORY_HEAP_AUDIT_DIM=<w>x<h>`): at listed
+  frames, slots whose record views a texture the host draws and whose host
+  slot is not made from it, and placed views in such textures' memory.
+- `VICTORY_WATCH_DIM=<w>x<h>`: every slot made from a view of a texture of
+  that size (8-bit colour formats for placed views).
+- "a texture picked by index lies in the memory of a texture the host
+  renders to" (texture pass): all seen are R9G9B9E5 views of R32_UINT
+  targets (the alias copy handles those).
+- Device 0x1c8/0x218: description pairs dumped for the first calls.
+
 ## 000000000. RESUME HERE (2026-11-30): fix the picture bugs
 
 The user's current task: **fix the picture bugs below for real** (they

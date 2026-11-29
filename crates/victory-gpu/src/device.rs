@@ -369,7 +369,18 @@ extern "system" fn unknown_pipeline<const SLOT: usize>(
         // SAFETY: the title's out pointer (a local of its own).
         unsafe { *out = std::ptr::null() };
     }
-    if calls <= 4 || calls.is_power_of_two() {
+    // (And the first call after a pause of two seconds: creations at a
+    // scene's load, not the start's batch.)
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    #[cfg(windows)]
+    let paused = {
+        let now = crate::host::now_ms();
+        let last = LAST.swap(now, Ordering::Relaxed);
+        last != 0 && now.saturating_sub(last) > 2000
+    };
+    #[cfg(not(windows))]
+    let paused = false;
+    if calls <= 4 || calls.is_power_of_two() || paused {
         // Sixteen 64-bit words at `at`, read through the kernel: neither
         // pointer is known to be mapped.
         #[cfg(windows)]

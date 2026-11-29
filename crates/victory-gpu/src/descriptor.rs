@@ -2228,6 +2228,31 @@ pub(crate) fn audit_heaps() {
                 continue;
             }
             let Some(view) = view_at(word(1), word(2)) else { continue };
+            // A placed view in memory a texture the host draws holds: said
+            // once per pair of kinds, with whether its host slot is made.
+            if let View::Placed(false, r, desc) = &view
+                && r[0] != 1
+            {
+                let address = u64::from(desc[10]) | u64::from(desc[11]) << 32;
+                if let Some((target, [tw, th, tf, tat])) = crate::resource::target_holding(address) {
+                    let kind = (u64::from(r[4]) | u64::from(r[5]) << 32, r[6], r[8], tw, th, tf);
+                    static PAIRS: std::sync::Mutex<std::collections::BTreeSet<(u64, u32, u32, u64, u64, u64)>> =
+                        std::sync::Mutex::new(std::collections::BTreeSet::new());
+                    if PAIRS.lock().unwrap_or_else(|e| e.into_inner()).insert(kind) {
+                        let key = u64::from(word(2)) << 32 | u64::from(word(1));
+                        tracing::warn!(
+                            index,
+                            view = ?(kind.0, kind.1, kind.2),
+                            target = ?(tw, th, tf),
+                            target_resource = ?target,
+                            same_start = address == tat,
+                            made = host.made_key(index) == key,
+                            "heap audit: a placed view lies in the memory of a texture the host draws"
+                        );
+                    }
+                }
+                continue;
+            }
             let View::Shader(resource, _) = view else { continue };
             let Some(t) = crate::resource::host_made(resource as This) else { continue };
             if crate::resource::buffer_bytes(resource as This).is_some() || crate::resource::title_fills(resource as This) {

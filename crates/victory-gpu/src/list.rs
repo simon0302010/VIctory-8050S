@@ -1427,6 +1427,21 @@ extern "system" fn clear_rtv(
             // SAFETY: the title passes `count` rectangles, laid out as the host's.
             unsafe { std::slice::from_raw_parts(rects.cast(), count as usize) }
         });
+        #[cfg(feature = "diagnostics")]
+        {
+            let (r, c) = (record.resource, *color);
+            // SAFETY: a live resource.
+            let d = unsafe { texture.GetDesc() };
+            list.note_op(|| {
+                format!(
+                    "CLEAR RTV {r:?} {}x{} f{} color {c:?} bits {:x?} rects {count}",
+                    d.Width,
+                    d.Height,
+                    d.Format.0,
+                    c.map(f32::to_bits)
+                )
+            });
+        }
         const RENDER_TARGET: u32 = 0x4;
         let rtv = host.rtv(Some(texture), record.desc().as_ref());
         // SAFETY: an open list, a fresh view of a live texture.
