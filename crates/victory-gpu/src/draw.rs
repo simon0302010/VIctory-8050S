@@ -2995,13 +2995,19 @@ impl State {
             Role::Air => AIR,
             // (The variants for the kinds of material have it at other
             // places of the table; each writes one image only.)
-            Role::Reflect => {
-                let mut uavs = t.used.iter().filter(|u| u.kind == ResourceType::Uav && u.root == RootType::Table);
-                match (uavs.next(), uavs.next()) {
-                    (Some(u), None) => (u.slot, u.table_offset_dwords),
-                    _ => REFLECT,
-                }
-            }
+            // (The fallbacks write more images: the R11G11B10 one of
+            // the picture's half size is the reflected light.)
+            Role::Reflect => t
+                .used
+                .iter()
+                .filter(|u| u.kind == ResourceType::Uav && u.root == RootType::Table)
+                .map(|u| (u.slot, u.table_offset_dwords))
+                .find(|&at| {
+                    entry(ResourceType::Uav, at).is_some_and(|(d, _)| {
+                        d.Format.0 == 26 && d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
+                    })
+                })
+                .unwrap_or(REFLECT),
         };
         let image = entry(ResourceType::Uav, at);
         let depth = match role {

@@ -94,6 +94,19 @@ decided, update the relevant section here **and** the README, then commit.
   still needs a place to look). Glass rainbow dots: not looked at
   separately (expected from FSR4 on transparent surfaces; check).
 
+- **Still broken after the upscaler/reflection work (user, 2026-11-29 late):**
+  huge black planes through the world (also in the intro), objects vanish
+  and fade back in slowly (a trash can; a tree absent ~190 frames in an
+  every-frame capture), textures load late / flicker black, disco-light
+  flares from small lamps, diner: floor and tables sheened blue-white,
+  white dots and light through door slits, glowing eyes of a background
+  man. The cap now also covers CS_DeferredFallbacks*_SkyProbe (they write
+  the sky probe into the reflected light when rays miss); the diner's blue
+  floor stayed, so it comes from another pass. Screen-level guessing does
+  not find these: next is a per-pass tracer (snapshot the HDR target after
+  every pass that writes it, one frame) to name the pass that adds each
+  artifact; for the planes, a frame where one shows plus its ops listing.
+
 ## 0000000. RESULTS (2026-11-29 afternoon): intro 47.7-50.5 -> 39.6-41.8 ms a frame
 
 New Linux defaults (apps/victory/src/main.rs, all env-overridable): VICTORY_THIN=1,

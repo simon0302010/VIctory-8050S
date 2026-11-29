@@ -65,7 +65,7 @@ pub(crate) fn role(container: &[u8]) -> Option<Role> {
         Some(Role::Radiance)
     } else if has(b"CS_AccumulateLocalLightInscatteringVolume") {
         Some(Role::Air)
-    } else if has(b"CS_RaytracingResolve_") {
+    } else if has(b"CS_RaytracingResolve_") || (has(b"CS_DeferredFallbacks") && has(b"_SkyProbe")) {
         Some(Role::Reflect)
     } else {
         None
