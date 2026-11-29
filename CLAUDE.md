@@ -5,7 +5,39 @@ to build, run and measure it, everything found so far (with numbers), the
 traps, and the plan. Keep it current: when something is found, measured or
 decided, update the relevant section here **and** the README, then commit.
 
-## 00000. NEXT TASK (2026-11-29): cheaper command translation, options 6 + 1
+## 000000. ANALYSIS (2026-11-29 midday): where 10+ ms per frame can come from
+
+Supersedes the 6 + 1 choice below (not started; the analysis showed it
+misses the cost). From tl.95 (timeline at 95 s) and perfholes (01:30 perf):
+- Shape of a steady frame (busy recording threads per ms): ~10 ms with 4-5
+  threads in our list calls, ~10 ms with 2, ~12 ms with 1, then the GPU
+  waits. The tail is the frame's **two big lists** (1,500-2,200 calls each,
+  ~15-18 ms wall each, 96% of it inside our list calls; the title's own code
+  in them < 1 ms). 25 lists a frame; median list 1.3 ms of calls.
+- So the critical path is the serial translation of the big lists, not the
+  total CPU. Per-call savings (caches, options 2/3/6/7) shorten it in
+  proportion only: realistic 3-5 ms.
+- Recording-side refreshes are already a deferred hash-set insert
+  (`HostList::defer_refresh`); the per-view cost is scattered lookups
+  (shadow::lookup + BTreeMap, view_at, buffer_copy, placed_texture, hosted,
+  alias_of, SipHash maps ~30% of our samples on title threads) and
+  diagnostics timing (~9%: Instant::now, fast_qpc, recorded_at; `mark`
+  reads a TLS even with VICTORY_MARKS off).
+- **Option 5 already exists: `VICTORY_THIN=1`** (list/thin.rs, upstream
+  3a99ee61; list calls write words, 8 threads of ours translate, the line of
+  submissions waits for them; upstream measured 75 -> 68 ms on Windows).
+  Never measured in the world on this fork (only menu runs 11-26).
+  It frees the title's threads and lets the title start the next frame while
+  we translate (pipelining), but each list still translates on one thread.
+- Plan to get >= 10 ms (agreed? ask): (1) measure THIN in the intro (2+2
+  runs + timeline); (2) split big lists: THIN's stream cut into pieces
+  translated in parallel into host lists of their own, state at each cut by
+  `State::replay` (as `cut` at waits does), run in order as parts
+  (`detach_parts`); barriers at piece starts; (3) per-call savings (view
+  cache by record words + map generations, diagnostics off the hot path) to
+  cut total CPU. Floor after that: the GPU, 25-31 ms (our share 3-4 ms).
+
+## 00000. (SUPERSEDED, see 000000) cheaper command translation, options 6 + 1
 
 User's goal: the intro at a stable 30 fps (it runs ~20 fps, ~50 ms/frame).
 The GPU needs 25-35 ms; the rest is the CPU chain, and its critical path is
