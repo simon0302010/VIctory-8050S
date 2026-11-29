@@ -5,7 +5,7 @@ to build, run and measure it, everything found so far (with numbers), the
 traps, and the plan. Keep it current: when something is found, measured or
 decided, update the relevant section here **and** the README, then commit.
 
-## 0000000. RESULTS (2026-11-29 afternoon): intro 47.7-50.5 -> ~40 ms a frame
+## 0000000. RESULTS (2026-11-29 afternoon): intro 47.7-50.5 -> 39.6-41.8 ms a frame
 
 New Linux defaults (apps/victory/src/main.rs, all env-overridable): VICTORY_THIN=1,
 VICTORY_WIDE_THREADS=6, VICTORY_PLACED_ORDER=1, VICTORY_PLACED_CUT=1 (new),
@@ -32,10 +32,22 @@ How it was found (method worth reusing):
 - Uncontended under Wine: VirtualProtect 1.5 us, a guard fault 2.6 us; in the
   game 66 us median / 98 us (contention + TLB shootdowns), ~700 a frame.
   Raw `syscall` from PE code is caught by Proton (syscall user dispatch).
-- Next: (1) the fetch round trip itself (copy queue 4.5 ms/frame on the chain):
-  the compare pass could copy differing pieces to a mapped buffer in the same
-  submission; VICTORY_RELAY_COPY=2 (compute queue) being measured; (2) the card
-  is now the biggest part of the chain (9.5 ms of "the card running").
+- Defaults re-measured (3 runs, whole-run medians): 40.9, 41.8, 39.6 ms.
+- Card timing mode with these defaults: card's own work 29.5 ms/frame (title
+  26.1, our compares 2.9, preludes 0.4); "busy" ~80% of a 41 ms frame. So 30
+  fps needs the remaining ~8-11 ms of gaps closed almost entirely.
+- Tried after the defaults, no gain: VICTORY_RELAY_COPY=2 (compute queue for
+  the fetch, new), VICTORY_SPILL_SLOTS (new: compare copies differing pieces
+  out in the same submission; every landing from the spill, but 41 -> 48 ms:
+  it lengthens the drawing queue), VICTORY_CARD_REHASH_RUNS=1 (13k hash
+  passes -> a few, frame same), VICTORY_THIN_SPLIT=64/128, VICTORY_THIN_THREADS=12,
+  VICTORY_SUBMIT_FRAMES=2.
+- Chain now (timeline tlrc): card running 9.5 ms, copy-queue fetch 4.5, landing
+  ~3-5, then the title (fence polled). Some frames wait for a big list's
+  translation tail. Submit thread has ~7 ms idle a frame; waits for helpers
+  4 ms and the heaps' records 3 ms.
+- Next ideas: landing latency (fetch on the copy queue, landing jobs), our
+  compares on the card (2.9 ms), the user's city session to confirm.
 
 ## 000000. ANALYSIS (2026-11-29 midday): where 10+ ms per frame can come from
 
