@@ -2254,6 +2254,8 @@ fn value_written(this: This, address: u64, value: u64) {
         #[cfg(not(feature = "diagnostics"))]
         let _ = value;
         #[cfg(feature = "diagnostics")]
+        crate::queue::watched_value(address, value, true);
+        #[cfg(feature = "diagnostics")]
         if let Some(host) = host_list(this) {
             crate::capture::op(std::ptr::from_ref(host) as usize, || {
                 format!("WRITE VALUE at {address:#x} value {value:#x}")

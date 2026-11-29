@@ -822,6 +822,34 @@ extern "system" fn timestamp_frequency(_: This, out: *mut u64) -> HRESULT {
 }
 const TIMESTAMP_FREQUENCY: u64 = 100_000_000;
 
+/// Diagnostics: `VICTORY_WATCH_VALUE=<hex address>`: bottom-of-pipe writes
+/// there, when a list records them and when they are stored, with the time
+/// between (the first 400).
+#[cfg(feature = "diagnostics")]
+pub(crate) fn watched_value(at: u64, value: u64, recorded: bool) {
+    static WATCH: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let watch = *WATCH.get_or_init(|| {
+        std::env::var("VICTORY_WATCH_VALUE").ok().and_then(|v| u64::from_str_radix(v.trim().trim_start_matches("0x"), 16).ok()).unwrap_or(0)
+    });
+    if watch == 0 || at != watch {
+        return;
+    }
+    static WHEN: std::sync::Mutex<Vec<(u64, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+    static SAID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let mut when = WHEN.lock().unwrap_or_else(|e| e.into_inner());
+    if recorded {
+        when.push((value, std::time::Instant::now()));
+        if when.len() > 256 {
+            when.remove(0);
+        }
+        return;
+    }
+    let since = when.iter().position(|w| w.0 == value).map(|i| when.remove(i).1.elapsed().as_secs_f64() * 1e3);
+    if SAID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 400 {
+        tracing::info!(at = format_args!("{at:#x}"), value = format_args!("{value:#x}"), ?since, "watched value stored (ms since its list recorded it)");
+    }
+}
+
 /// What a list's bottom-of-pipe write stores when the list has run.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Written {
@@ -854,6 +882,8 @@ impl Written {
         };
         #[cfg(all(windows, feature = "diagnostics"))]
         crate::timeline::told("written when its list had run", at as usize, value);
+        #[cfg(feature = "diagnostics")]
+        watched_value(at as u64, value, false);
         // SAFETY: the title names writable GPU memory (unified with ours).
         unsafe {
             if bytes == 4 {

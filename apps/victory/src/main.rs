@@ -193,7 +193,7 @@ enum Console {
 /// the median frame (linux/bench-scene.sh). `VICTORY_LINUX_DEFAULTS=0` leaves
 /// everything as upstream has it.
 #[cfg(windows)]
-const LINUX_DEFAULTS: [(&str, &str); 14] = [
+const LINUX_DEFAULTS: [(&str, &str); 20] = [
     // Title buffers of 1 MiB or more get copies in the card's memory, whose
     // changes the card itself finds (the compare, which Wine could not make
     // before): snapshots and CPU compares of what shaders wrote, 24 ms and
@@ -256,6 +256,21 @@ const LINUX_DEFAULTS: [(&str, &str); 14] = [
     // mean 73.4 against 78.4 ms (15/14 phases), no GPU fault (2026-11-28).
     // VICTORY_WAIT_RESIDENT=1 waits again.
     ("VICTORY_WAIT_RESIDENT", "0"),
+    // The intro, 2026-11-29 (medians of whole 40-line runs, defaults before:
+    // 47.7 and 50.5 ms): list calls only written down on the title's threads
+    // and translated by eight of ours (46.0, 47.3), six threads beside the
+    // submitting one instead of four (43.9), no wait for flights for a fill
+    // behind a copy at its place (PLACED_ORDER + PLACED_CUT) nor for the
+    // lists in the air (512), and above all the relay's fetches of card
+    // copies over the copy queue: the title's fences, which it polls, are set
+    // when a flight has landed, and the fetch stood behind the next frame's
+    // work on the drawing queue (42.4, 42.6; card busy 80-82% from 70-75%).
+    ("VICTORY_THIN", "1"),
+    ("VICTORY_WIDE_THREADS", "6"),
+    ("VICTORY_PLACED_ORDER", "1"),
+    ("VICTORY_PLACED_CUT", "1"),
+    ("VICTORY_LATE_WAIT_LISTS", "512"),
+    ("VICTORY_RELAY_COPY", "1"),
 ];
 
 /// Sets [`LINUX_DEFAULTS`] that are unset, under Wine; returns those set.
