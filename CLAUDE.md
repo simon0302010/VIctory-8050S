@@ -107,6 +107,26 @@ decided, update the relevant section here **and** the README, then commit.
   every pass that writes it, one frame) to name the pass that adds each
   artifact; for the planes, a frame where one shows plus its ops listing.
 
+- **Per-pass tracer (new, diagnostics): VICTORY_TRACE_TARGET=<w>x<h> +
+  VICTORY_CAPTURE_FRAMES** (+ VICTORY_BIND_CACHE=0): raw snapshots of
+  textures of that size before draws/dispatches that bind them as targets
+  or UAVs, with "TRACE <seq>" lines in the ops listing. First try (intro
+  frame 1500, diner) caught only 7: most writes to the lit scene do not pass
+  those two hooks; needs a hook after every draw/dispatch (small box copies
+  to keep memory low).
+- Diner blue-white floor: stays with VICTORY_AMBIENT_GLOSS=0.3 and
+  VICTORY_AMBIENT_REFLECT=0.3, so not those images. Likely local lights
+  without their (ray-traced) shadows: the plasma globe on the counter lights
+  the floor through everything; "light through door slits" the same. Also
+  the waitress's skirt showed a white dot pattern in that run.
+- Working hypothesis for most of the user's list: the renderer is built
+  around ray tracing (shadows of local lights, reflections, a ray-traced
+  visibility buffer "CS_RaytraceVBuffer_..._WithFar" for far objects);
+  without it, rays either hit garbage (planes, noise, disco lights) or
+  miss (no shadows: light leaks; far objects not drawn until they switch to
+  raster LOD and fade in?). Test: vanishing objects with
+  VICTORY_BVH_BUILDER=1. The RT test had 113 ms and black faces.
+
 ## 0000000. RESULTS (2026-11-29 afternoon): intro 47.7-50.5 -> 39.6-41.8 ms a frame
 
 New Linux defaults (apps/victory/src/main.rs, all env-overridable): VICTORY_THIN=1,

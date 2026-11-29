@@ -1051,3 +1051,84 @@ mod tests {
         assert_eq!(super::to_rgba(87, 1, 1, 4, &[1, 2, 3, 4]), Some(vec![3, 2, 1, 255]));
     }
 }
+
+/// `VICTORY_TRACE_TARGET=<width>x<height>` with `VICTORY_CAPTURE_FRAMES`:
+/// in the listed frames, every texture of that size is copied out each time
+/// a draw binds it as a target or a dispatch as an unordered view, before
+/// the draw or dispatch runs (so a snapshot shows what the passes before it
+/// left). Written at the frame's present as raw files
+/// (`trace-<frame>-<seq>-<resource>-<w>x<h>-f<format>.raw`, the header of
+/// `VICTORY_DUMP_RAW`), and a line `TRACE <seq>` in the frame's ops listing
+/// marks where each was taken: the passes between two snapshots made the
+/// difference. For finding the pass that adds an artifact. Run it with
+/// `VICTORY_BIND_CACHE=0` (every draw binds its targets, and so moves them
+/// back from the copy's state).
+#[cfg(feature = "diagnostics")]
+static TRACE: std::sync::Mutex<Vec<(u64, u64, usize, ID3D12Resource, D3D12_PLACED_SUBRESOURCE_FOOTPRINT, [u64; 2])>> =
+    std::sync::Mutex::new(Vec::new());
+
+#[cfg(feature = "diagnostics")]
+fn trace_size() -> Option<(u64, u32)> {
+    static SIZE: std::sync::OnceLock<Option<(u64, u32)>> = std::sync::OnceLock::new();
+    *SIZE.get_or_init(|| {
+        let v = std::env::var("VICTORY_TRACE_TARGET").ok()?;
+        let (w, h) = v.trim().split_once('x')?;
+        Some((w.parse().ok()?, h.parse().ok()?))
+    })
+}
+
+/// Before a draw or dispatch that writes `resource` ([`TRACE`]).
+#[cfg(feature = "diagnostics")]
+pub(crate) fn trace_before(list: &crate::host::HostList, resource: crate::object::This) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let Some((w, h)) = trace_size() else { return };
+    let frame = crate::queue::presented() + 1;
+    if resource.is_null() || !listed(frame) {
+        return;
+    }
+    let Some(copy) = crate::resource::host_copy(resource) else { return };
+    // SAFETY: a live resource.
+    let d = unsafe { copy.texture.GetDesc() };
+    if d.Width != w || d.Height != h || d.SampleDesc.Count > 1 || d.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D {
+        return;
+    }
+    if TRACE.lock().unwrap_or_else(|e| e.into_inner()).len() >= 600 {
+        return;
+    }
+    let Some(host) = crate::host::host() else { return };
+    crate::list::ensure_state(list, resource, 0x800);
+    let Some((buffer, footprint)) = read_back(&host.device, &list.list, &copy.texture) else { return };
+    list.keep(&buffer);
+    let seq = SEQ.fetch_add(1, Relaxed);
+    list.note_op(|| format!("TRACE {seq} of {resource:?}"));
+    TRACE.lock().unwrap_or_else(|e| e.into_inner()).push((frame, seq, resource as usize, buffer, footprint, [d.Width, u64::from(d.Height)]));
+}
+
+/// At the present of a listed frame, after its submissions ran: the
+/// snapshots written out ([`trace_before`]).
+#[cfg(feature = "diagnostics")]
+pub(crate) fn trace_flush() {
+    let taken = std::mem::take(&mut *TRACE.lock().unwrap_or_else(|e| e.into_inner()));
+    let Some(folder) = folder() else { return };
+    for (frame, seq, resource, buffer, footprint, [w, h]) in taken {
+        let f = footprint.Footprint;
+        let mut data = std::ptr::null_mut();
+        // SAFETY: the copy ran (the frame's submissions finished); the
+        // mapping spans the footprint's rows.
+        unsafe {
+            if buffer.Map(0, None, Some(&mut data)).is_err() {
+                continue;
+            }
+            let rows = std::slice::from_raw_parts(data.cast::<u8>(), f.RowPitch as usize * f.Height as usize);
+            let mut out = Vec::with_capacity(16 + rows.len());
+            for v in [f.Width, f.Height, f.RowPitch, f.Format.0 as u32] {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+            out.extend_from_slice(rows);
+            let name = format!("trace-{frame}-{seq:04}-{resource:#x}-{w}x{h}-f{}.raw", f.Format.0);
+            let _ = std::fs::write(folder.join(name), out);
+            buffer.Unmap(0, None);
+        }
+    }
+}
