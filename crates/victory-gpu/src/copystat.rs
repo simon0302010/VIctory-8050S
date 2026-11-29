@@ -968,6 +968,7 @@ fn log_memory() {
     // code has allocated.
     let alive: Vec<u64> = crate::host::ALIVE.iter().map(|a| a.load(Relaxed)).collect();
     let window = crate::shadow::window_use();
+    crate::shadow::window_dump();
     let views = crate::descriptor::views_kept();
     let own: Vec<u64> = (0..8).map(owned).collect();
     tracing::info!(
@@ -1036,10 +1037,13 @@ fn log_memory() {
     tracing::info!(
         "memory, windows: the {:.0} MB of windows lie over {:.0} MB of title memory (the rest is \
          memory that is in more than one window, and is copied once for each); host lists never \
-         reset since they were made: {}",
+         reset since they were made: {}; windows over committed stretches (VICTORY_WINDOW_RUNS): {} made, \
+         {:.0} MB left out of their cells",
         mb(copies[3]),
         mb(crate::shadow::window_cover()),
         lists[3],
+        crate::shadow::RUN_STATS[0].load(Relaxed),
+        mb(crate::shadow::RUN_STATS[1].load(Relaxed)),
     );
     if memory_categories() {
         let fields: &[(&str, u64)] = &[

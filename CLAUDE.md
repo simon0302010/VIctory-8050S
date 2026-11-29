@@ -5,6 +5,27 @@ to build, run and measure it, everything found so far (with numbers), the
 traps, and the plan. Keep it current: when something is found, measured or
 decided, update the relevant section here **and** the README, then commit.
 
+## 00000000. MEMORY (2026-11-29 evening): windows over committed stretches
+
+- The card's own and the shared memory are ONE pool here: the GTT, 15.7 GB
+  (mem_info_gtt_total; VRAM carve-out 512 MB). Drive 2 ended at 7.2 GB own +
+  8.3 GB shared = full; the card's budget shrank by what the windows grew.
+  Controlled for draws/frame, frames at >= 90% of the budget were 5-15 ms
+  slower (most of the "VRAM full" slowness is denser scenes: frame time
+  ~8-11 ms per 1,000 draws). City: 7,676 texture passes made nothing for lack
+  of room, 86k textures let go and made again (7.6 GB).
+- VICTORY_WINDOW_DUMP=<file> (diagnostics, new): the window table with a
+  letter per 64 KiB page (copied / committed / not committed / asked).
+- **VICTORY_WINDOW_RUNS (new, default on; =0 old)**: a window covers only the
+  committed stretch around its ask within the cell; lookups take the oldest
+  window holding the range (slots and their refresh agree). Intro: windows
+  3,640-3,652 -> 1,699-1,757 MB, shared in use 5.9 -> 4.4 GB, card budget
+  8.5 -> 9.8 GB (textures take the room: their use +1 GB). Frames same
+  (intro: 41/41, A/B 48/45/46 on vs 46/49 off). No GPU faults. Pictures: 5
+  captured runs (3 on, 2 off) alike. The user saw one run (runs1, no
+  captures) with interior lighting gone while watching, the next right:
+  not reproduced in the captured runs; if it shows again, try =0.
+
 ## 0000000. RESULTS (2026-11-29 afternoon): intro 47.7-50.5 -> 39.6-41.8 ms a frame
 
 New Linux defaults (apps/victory/src/main.rs, all env-overridable): VICTORY_THIN=1,

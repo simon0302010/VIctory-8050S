@@ -2971,6 +2971,74 @@ pub(crate) fn window_use() -> [u64; 8] {
     out
 }
 
+/// `VICTORY_WINDOW_DUMP=<file>` (diagnostics): with every memory line, the
+/// table of windows written to the file (replaced each time), one line a
+/// window: start, bytes, asks without a length, lowest and highest address
+/// asked, then one letter a 64 KiB page: `c` copied, `.` never copied but
+/// committed, `u` not committed (or not readable), upper case where an ask
+/// lay. For finding what windows hold that nothing needs.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn window_dump() {
+    use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_NOACCESS};
+    static PATH: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let Some(path) = PATH.get_or_init(|| std::env::var("VICTORY_WINDOW_DUMP").ok()) else {
+        return;
+    };
+    let rows: Vec<(u64, u64, u64, u64, u64, Vec<u64>, usize)> = {
+        let loose = LOOSE.read().unwrap_or_else(|e| e.into_inner());
+        loose
+            .iter()
+            .map(|(&(start, len), s)| {
+                let copied = s.copied.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                (
+                    start,
+                    len,
+                    s.unsized_asks.load(Ordering::Relaxed),
+                    s.asked[0].load(Ordering::Relaxed),
+                    s.asked[1].load(Ordering::Relaxed),
+                    copied,
+                    Arc::strong_count(s) + crate::host::references(&s.buffer) as usize * 1000,
+                )
+            })
+            .collect()
+    };
+    let mut out = String::with_capacity(rows.len() * 120);
+    for (start, len, unsized_asks, low, high, copied, holds) in rows {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{start:#x} {len:#x} {unsized_asks} {low:#x} {high:#x} {holds} ");
+        let pages = len.div_ceil(PAGE as u64);
+        let mut at = start;
+        let mut committed_to = start;
+        let mut committed = false;
+        for i in 0..pages {
+            if at >= committed_to {
+                // SAFETY: plain data filled in by the query.
+                let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+                if crate::vq::query(at as *const _, &mut info) == 0 {
+                    committed = false;
+                    committed_to = at + PAGE as u64;
+                } else {
+                    committed = info.State == MEM_COMMIT && info.Protect & PAGE_NOACCESS == 0;
+                    committed_to = (info.BaseAddress as u64 + info.RegionSize as u64).max(at + 1);
+                }
+            }
+            let was = copied.get(i as usize).is_some_and(|&c| c != 0);
+            let mut ch = if was { 'c' } else if committed { '.' } else { 'u' };
+            let (p0, p1) = (at, at + PAGE as u64);
+            if low < p1 && high > p0 {
+                ch = ch.to_ascii_uppercase();
+                if ch == '.' {
+                    ch = ':';
+                }
+            }
+            out.push(ch);
+            at += PAGE as u64;
+        }
+        out.push('\n');
+    }
+    let _ = std::fs::write(path, out);
+}
+
 /// Optional byte cap for loose title-window copies, in MiB. Unset or `0`
 /// keeps today's sweep. A positive value caps the copies only in the Watch
 /// and High RAM bands; Calm is unchanged.
@@ -5632,6 +5700,32 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
             shadow.unsized_asks.fetch_add(1, Ordering::Relaxed);
         }
     };
+    if !fine() && runs() {
+        // Windows over the committed stretch around the ask ([`run_extent`]).
+        let from = named.0.saturating_sub(WINDOW);
+        {
+            let map = LOOSE.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(shadow) = containing(&map, from, address, end) {
+                note(shadow);
+                return Some(shadow.clone());
+            }
+        }
+        let (start, len) = run_extent(address, end, named);
+        let made = make_window(start, len)?;
+        let mut map = LOOSE.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(shadow) = containing(&map, from, address, end) {
+            note(shadow);
+            return Some(shadow.clone());
+        }
+        if made.card.is_some() {
+            CARDED.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&made));
+        }
+        note(&made);
+        RUN_STATS[0].fetch_add(1, Ordering::Relaxed);
+        RUN_STATS[1].fetch_add(named.1 - len, Ordering::Relaxed);
+        map.insert((start, len), made.clone());
+        return Some(made);
+    }
     // The window is there already (nearly always): readers share the lock.
     if !(unsized_ask && tails()) && !(any && fine() && !unsized_ask) {
         let map = LOOSE.read().unwrap_or_else(|e| e.into_inner());
@@ -5678,6 +5772,91 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
     note(&made);
     map.insert((start, len), made.clone());
     Some(made)
+}
+
+/// Whether windows cover only the committed stretch of title memory around
+/// the ask that makes them, within its 4 MiB cell (`VICTORY_WINDOW_RUNS=0`:
+/// the whole cell, as before). A window is the card's memory for all its
+/// bytes (one pool for the card's own and the shared memory, the GTT, 15.7
+/// GB on this machine): the intro's 901 windows held 3,772 MB, 721 MB of it
+/// over title memory not committed (`VICTORY_WINDOW_DUMP`, 2026-11-29). In
+/// the city the windows grew to 5.1 GB, the pool ran full and the card's
+/// budget shrank with every window (textures then waited for room).
+/// Several windows may hold one address (a stretch committed later, asks
+/// across a cell line): every lookup takes the oldest window that holds the
+/// whole range ([`containing`]), so a descriptor slot and the pass that
+/// brings its copy up to date find the same one.
+fn runs() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_WINDOW_RUNS").is_none_or(|v| v != "0"))
+}
+
+/// Windows made over committed stretches ([`runs`]) since the start, and the
+/// bytes they left out of their cells.
+pub(crate) static RUN_STATS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// Of the windows that begin in `[from, address]`, the oldest that holds
+/// `[address, end)`.
+fn containing(map: &BTreeMap<(u64, u64), Arc<Shadow>>, from: u64, address: u64, end: u64) -> Option<&Arc<Shadow>> {
+    map.range((from, 0)..=(address, u64::MAX))
+        .filter(|&(&(start, len), _)| start <= address && start + len >= end)
+        .map(|(_, shadow)| shadow)
+        .min_by_key(|shadow| shadow.id)
+}
+
+/// The window (start, bytes) an ask of `[address, end)` makes with
+/// [`runs`]: the committed stretch of title memory around it, and the ask
+/// itself, on 64 KiB pages, within `named` (the cell the ask would have had).
+/// Shaders read title memory the title has; what lies past the stretch was
+/// zeros in the whole-cell window (never copied).
+fn run_extent(address: u64, end: u64, named: (u64, u64)) -> (u64, u64) {
+    let page = PAGE as u64;
+    let (low, high) = (named.0, named.0 + named.1);
+    let start = committed_down(address, low).min(address & !(page - 1)).max(low);
+    let stop = committed_up(end.saturating_sub(1).max(address), high).max(end.next_multiple_of(page)).min(high);
+    (start, stop - start)
+}
+
+/// Whether title memory at `at` is committed, and the region it lies in.
+fn committed_at(at: u64) -> Option<(bool, u64, u64)> {
+    use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEMORY_BASIC_INFORMATION};
+    // SAFETY: plain data filled in by the query.
+    let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+    if crate::vq::query(at as *const _, &mut info) == 0 {
+        return None;
+    }
+    let base = info.BaseAddress as u64;
+    Some((info.State == MEM_COMMIT, base, base + info.RegionSize as u64))
+}
+
+/// The start of the committed stretch holding `at`, not below `low`, on a
+/// 64 KiB page; `at`'s page if it is not committed.
+fn committed_down(at: u64, low: u64) -> u64 {
+    let page = PAGE as u64;
+    let mut here = at;
+    for _ in 0..512 {
+        match committed_at(here) {
+            Some((true, base, _)) if base > low => here = base - 1,
+            Some((true, _, _)) => return low,
+            _ => return if here == at { at & !(page - 1) } else { (here + 1) & !(page - 1) },
+        }
+    }
+    low
+}
+
+/// The end of the committed stretch holding `at`, not past `high`, on a
+/// 64 KiB page; the end of `at`'s page if it is not committed.
+fn committed_up(at: u64, high: u64) -> u64 {
+    let page = PAGE as u64;
+    let mut here = at;
+    for _ in 0..512 {
+        match committed_at(here) {
+            Some((true, _, stop)) if stop < high => here = stop,
+            Some((true, _, _)) => return high,
+            _ => return if here == at { (at + 1).next_multiple_of(page) } else { here.next_multiple_of(page) },
+        }
+    }
+    high
 }
 
 /// `VICTORY_LOOSE_MAKE_LOCKED=1`: windows are made under the windows' lock.
