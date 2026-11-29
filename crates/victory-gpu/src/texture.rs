@@ -17,7 +17,9 @@
 
 pub(crate) mod ahead;
 
-use std::collections::HashMap;
+/// Maps by resource address: the standard hasher's SipHash was 1-2% of the
+/// threads that translate list calls.
+type HashMap<K, V> = std::collections::HashMap<K, V, std::hash::BuildHasherDefault<crate::host::AddressHash>>;
 use std::sync::{Arc, Mutex};
 
 use windows::Win32::Graphics::Direct3D12::*;
@@ -186,7 +188,7 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
     let Some(host) = host() else { return false };
     let through = {
         let mut map = THROUGH.lock().unwrap_or_else(|e| e.into_inner());
-        let map = map.get_or_insert_with(HashMap::new);
+        let map = map.get_or_insert_with(HashMap::default);
         match map.get(&(placed as usize)) {
             Some(through) => through.clone(),
             None => {
@@ -544,7 +546,7 @@ pub(crate) fn let_go_idle() {
 
 /// Textures the host GPU wrote by a copy or resolve: their contents are on
 /// the host, not in title memory, which stays as it was.
-static HOST_WRITTEN: Mutex<Option<std::collections::HashSet<usize>>> = Mutex::new(None);
+static HOST_WRITTEN: Mutex<Option<std::collections::HashSet<usize, std::hash::BuildHasherDefault<crate::host::AddressHash>>>> = Mutex::new(None);
 
 /// A host copy or resolve writes `resource`.
 pub(crate) fn host_written(resource: This) {
@@ -1873,7 +1875,7 @@ fn staging(resource: This, copy: &crate::resource::HostTexture, first: u32) -> O
     // buffer with its texture's host side locked, in that order.
     let on_demand = crate::resource::host_tiled(resource).is_some();
     let mut map = STAGING.lock().unwrap_or_else(|e| e.into_inner());
-    let map = map.get_or_insert_with(HashMap::new);
+    let map = map.get_or_insert_with(HashMap::default);
     if let Some(s) = map.get(&(resource as usize))
         && s.first <= first.max(copy.base)
         && s.serial == copy.serial

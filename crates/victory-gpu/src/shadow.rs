@@ -1973,6 +1973,22 @@ fn back_piece(
     Some((first, n))
 }
 
+/// The most bytes under flights' writes of a copy of memory nothing watches
+/// that [`Shadow::merge_under_writes`] compares whole (`VICTORY_UNWATCHED_MOST_KB`,
+/// 32 MiB: a range of 20 MB stood the submitting thread 7-10 ms for the flights
+/// 0.4 times a frame; compared on the landing threads it is a millisecond or two).
+fn unwatched_most() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| std::env::var("VICTORY_UNWATCHED_MOST_KB").ok().and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(32 << 10) << 10)
+}
+
+/// Whether such bytes are compared (`VICTORY_UNWATCHED_MERGE=0`: the flights
+/// are settled, as before).
+fn unwatched_merge() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_UNWATCHED_MERGE").is_none_or(|v| v != "0"))
+}
+
 /// Since the last frame-rate line, of [`Shadow::merge_under_writes`]: pages
 /// compared, changed runs put in, and their bytes.
 static MERGED: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
@@ -3741,7 +3757,12 @@ impl Shadow {
         if busy.is_empty() {
             return false;
         }
-        if self.watched.load(Ordering::Relaxed) == NOT_WATCHED {
+        // Memory nothing watches: every page of small ranges is compared, as
+        // if the journal had named it (8 bytes the title and shaders both
+        // write stood a submission 7-11 ms for the flights 0.4 times a frame
+        // in the opening, runs l512a/b of 2026-11-29); larger ones settle.
+        let unwatched = self.watched.load(Ordering::Relaxed) == NOT_WATCHED;
+        if unwatched && (!unwatched_merge() || joined(busy.clone()).iter().map(|(a, e)| e - a).sum::<usize>() > unwatched_most()) {
             note_stale(0);
             return true;
         }
@@ -3749,7 +3770,7 @@ impl Shadow {
         // dozens of offsets): as one range each page is asked about and
         // compared once. Every byte of it is in a declared range, and of a
         // copy in the PC's memory in the snapshot.
-        let busy = if crate::watch::light() { joined(busy) } else { busy };
+        let busy = if crate::watch::light() || unwatched { joined(busy) } else { busy };
         let base = start / PAGE;
         UNDER_NS[9].fetch_add(1, Ordering::Relaxed);
         for (a, e) in busy {
@@ -3760,15 +3781,19 @@ impl Shadow {
             // of view memory, which is guarded and not write-watched, and
             // those were all of run 99's cases: the flights were settled
             // 4-5 times a frame for "0 pages looked at".
-            let Some((now, written)) = crate::watch::writes(a, e, true) else {
-                note_stale(1);
-                return true;
+            let (now, stale): (u64, Vec<usize>) = if unwatched {
+                // (No page is noted as taken: every refresh of such a copy
+                // takes its whole range anyway.)
+                (0, (a / PAGE..e.div_ceil(PAGE)).collect())
+            } else {
+                let Some((now, written)) = crate::watch::writes(a, e, true) else {
+                    note_stale(1);
+                    return true;
+                };
+                let copied = self.copied.lock().unwrap_or_else(|e| e.into_inner());
+                (now, stale_pages_in(base, &copied, a, e, &written))
             };
             let t = under_ns(0, t);
-            let stale: Vec<usize> = {
-                let copied = self.copied.lock().unwrap_or_else(|e| e.into_inner());
-                stale_pages_in(base, &copied, a, e, &written)
-            };
             UNDER_NS[8].fetch_add(stale.len() as u64, Ordering::Relaxed);
             let t = under_ns(1, t);
             if stale.is_empty() {
@@ -3843,7 +3868,7 @@ impl Shadow {
                 // Taken, if the range holds all of the page that is in the
                 // copy; else the rest of it is the refresh's, which notes
                 // only whole pages, and the page is looked at again.
-                if lo < hi && (stale[i] * PAGE).max(start) >= a && ((stale[i] + 1) * PAGE).min(end) <= e {
+                if !unwatched && lo < hi && (stale[i] * PAGE).max(start) >= a && ((stale[i] + 1) * PAGE).min(end) <= e {
                     taken.push(stale[i]);
                 }
             }

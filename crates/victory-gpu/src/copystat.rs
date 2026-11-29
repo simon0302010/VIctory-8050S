@@ -1175,8 +1175,17 @@ fn submitter(all: &mut Vec<(u32, Submitter)>, id: u32) -> &mut Submitter {
 type Sites = HashMap<(&'static str, u32, &'static str), (u64, u64)>;
 static SITES: Mutex<Option<Sites>> = Mutex::new(None);
 
+/// A thread's sums by place: keyed by the place's and the label's addresses
+/// (hashing the file name's bytes with the standard library's hasher at every
+/// call was 2% of the threads that translate list calls).
+type SitesHere = std::collections::HashMap<
+    (usize, usize),
+    (&'static std::panic::Location<'static>, &'static str, u64, u64),
+    std::hash::BuildHasherDefault<crate::host::AddressHash>,
+>;
+
 crate::fast_local! {
-    static SITES_HERE: std::cell::RefCell<(Sites, u64)> = std::cell::RefCell::new((HashMap::new(), 0));
+    static SITES_HERE: std::cell::RefCell<(SitesHere, u64)> = std::cell::RefCell::new((SitesHere::default(), 0));
     /// The list call under way on this thread: its place, and the last mark.
     static CALL: std::cell::Cell<Option<(&'static std::panic::Location<'static>, std::time::Instant)>> =
         const { std::cell::Cell::new(None) };
@@ -1199,6 +1208,9 @@ pub(crate) fn call_begins(started: std::time::Instant, at: &'static std::panic::
 /// The part of the list call under way since its last mark (or its start)
 /// was `label`.
 pub(crate) fn mark(label: &'static str) {
+    if !marks_on() {
+        return;
+    }
     let Some((at, last)) = CALL.get() else {
         return;
     };
@@ -1207,9 +1219,9 @@ pub(crate) fn mark(label: &'static str) {
     let ns = (now - last).as_nanos() as u64;
     SITES_HERE.with(|h| {
         let mut h = h.borrow_mut();
-        let e = h.0.entry((at.file(), at.line(), label)).or_insert((0, 0));
-        e.0 += ns;
-        e.1 += 1;
+        let e = h.0.entry((std::ptr::from_ref(at) as usize, label.as_ptr() as usize)).or_insert((at, label, 0, 0));
+        e.2 += ns;
+        e.3 += 1;
     });
 }
 
@@ -1223,9 +1235,9 @@ pub(crate) fn recorded_at(started: std::time::Instant, at: &'static std::panic::
     recorded(started);
     SITES_HERE.with(|h| {
         let mut h = h.borrow_mut();
-        let e = h.0.entry((at.file(), at.line(), "")).or_insert((0, 0));
-        e.0 += ns;
-        e.1 += 1;
+        let e = h.0.entry((std::ptr::from_ref(at) as usize, 0)).or_insert((at, "", 0, 0));
+        e.2 += ns;
+        e.3 += 1;
         h.1 += ns;
         if h.1 < 5_000_000 {
             return;
@@ -1233,8 +1245,8 @@ pub(crate) fn recorded_at(started: std::time::Instant, at: &'static std::panic::
         h.1 = 0;
         let mut all = SITES.lock().unwrap_or_else(|e| e.into_inner());
         let all = all.get_or_insert_with(HashMap::new);
-        for (k, (ns, n)) in h.0.drain() {
-            let e = all.entry(k).or_insert((0, 0));
+        for (_, (at, label, ns, n)) in h.0.drain() {
+            let e = all.entry((at.file(), at.line(), label)).or_insert((0, 0));
             e.0 += ns;
             e.1 += n;
         }
