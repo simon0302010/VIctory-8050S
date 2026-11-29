@@ -99,6 +99,12 @@ struct Symbols {
 
 impl Symbols {
     fn load() -> Option<Symbols> {
+        // Wine's dbghelp crashes in SymFromAddr on this executable (a read of
+        // a pointer made of the bytes of a name, 2026-11-29): no names there,
+        // the addresses stay as they are.
+        if crate::wine::on() {
+            return None;
+        }
         use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExA};
         use windows_sys::Win32::System::Threading::GetCurrentProcess;
         type Initialize = unsafe extern "system" fn(*mut std::ffi::c_void, *const u16, i32) -> i32;

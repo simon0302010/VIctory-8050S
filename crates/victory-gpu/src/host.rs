@@ -6597,7 +6597,7 @@ impl HostList {
     /// Only after the list's last submission finished (every one is waited
     /// for).
     pub(crate) fn reset(&self) {
-        self.changed_something();
+        self.changed(0);
         #[cfg(feature = "diagnostics")]
         let started = std::time::Instant::now();
         let _resetting = crate::timeline::span("resetting a host list");
@@ -6646,6 +6646,17 @@ impl HostList {
     /// buffers up to date depends on: a texture's state, a twin, what was
     /// refreshed.
     pub(crate) fn changed_something(&self) {
+        self.changed(7);
+    }
+
+    /// [`HostList::changed_something`], counted by why (diagnostics): 0 reset,
+    /// 1-2 transition, 3 settle, 4 twin use, 5 twins written, 6 a deferred
+    /// copy, 7 other (defer).
+    fn changed(&self, why: usize) {
+        #[cfg(feature = "diagnostics")]
+        EPOCH_WHY[why.min(7)].fetch_add(1, Ordering::Relaxed);
+        #[cfg(not(feature = "diagnostics"))]
+        let _ = why;
         self.epoch.store(next_epoch(), Ordering::Relaxed);
     }
 
@@ -6672,13 +6683,13 @@ impl HostList {
         match states.entry(std::sync::Arc::as_ptr(&copy) as usize) {
             std::collections::hash_map::Entry::Vacant(v) => {
                 v.insert((wanted, wanted, copy));
-                self.changed_something();
+                self.changed(2);
                 None
             }
             std::collections::hash_map::Entry::Occupied(mut o) => {
                 let before = std::mem::replace(&mut o.get_mut().1, wanted);
                 if before != wanted {
-                    self.changed_something();
+                    self.changed(1);
                 }
                 (before != wanted).then_some((texture, before))
             }
@@ -6691,7 +6702,7 @@ impl HostList {
     /// host copy (colour twins) and for the copies between the two.
     fn settle(&self, copy: &std::sync::Arc<crate::resource::HostTexture>, wanted: u32) {
         let wanted = legal_for(copy.flags(), wanted);
-        self.changed_something();
+        self.changed(3);
         let mut states = self.states.lock().unwrap_or_else(|e| e.into_inner());
         let before = match states.entry(std::sync::Arc::as_ptr(copy) as usize) {
             std::collections::hash_map::Entry::Vacant(v) => {
@@ -6773,7 +6784,7 @@ impl HostList {
             (false, _) => {}
         }
         if was != (u.needs, u.behind, u.writing) || copy || colour {
-            self.changed_something();
+            self.changed(4);
         }
         // shortcut: the depth plane's twin is not drawn into the plane
         // here: the pass sets a pipeline and a target of ours, which a list
@@ -6908,7 +6919,7 @@ impl HostList {
         for u in twins.values_mut().filter(|u| u.writing) {
             u.writing = false;
             u.behind[0] = Some(true);
-            self.changed_something();
+            self.changed(5);
         }
     }
 
@@ -7180,7 +7191,7 @@ impl HostList {
             .copies
             .push(Step::Copy(dst as usize, src as usize, len));
         deferred.title_written();
-        self.changed_something();
+        self.changed(6);
     }
 
     /// Copies `len` bytes of title memory at `src` into the list's upload
@@ -7588,7 +7599,7 @@ impl HostList {
         deferred.copies.push(Step::Run(Box::new(work)));
         deferred.title_written();
         drop(deferred);
-        self.changed_something();
+        self.changed(7);
     }
 
     /// As [`HostList::defer`], for work that writes only host memory.
@@ -7794,6 +7805,10 @@ pub(crate) type ByCopy<T> = std::collections::HashMap<usize, T, std::hash::Build
 /// A hash for addresses of ours: the bits that tell them apart, spread. The
 /// tables it serves are asked 40,000 times a frame, and hold no one's keys
 /// but our own.
+/// Why lists' epochs moved ([`HostList::changed`]), since the start.
+#[cfg(feature = "diagnostics")]
+pub(crate) static EPOCH_WHY: [std::sync::atomic::AtomicU64; 8] = [const { std::sync::atomic::AtomicU64::new(0) }; 8];
+
 #[derive(Default)]
 pub(crate) struct AddressHash(u64);
 
@@ -9398,6 +9413,19 @@ impl Meter {
             frame_gaps(&mut self.gaps);
             #[cfg(feature = "diagnostics")]
             tracing::info!("{}", crate::vq::line(5.0));
+            #[cfg(feature = "diagnostics")]
+            {
+                let t: Vec<u64> = crate::draw::TABLE_AGAIN.iter().map(|c| c.load(Ordering::Relaxed)).collect();
+                tracing::info!(
+                    "tables met again in a list, since the start: {} left as they were; gone through again: {} picked by index, {} with unordered views, {} the list changed something, {} a reader new to it",
+                    t[0], t[1], t[2], t[3], t[4]
+                );
+                let e: Vec<u64> = EPOCH_WHY.iter().map(|c| c.load(Ordering::Relaxed)).collect();
+                tracing::info!(
+                    "lists' epochs moved, since the start: reset {}, transition {}/{}, settle {}, twin use {}, twins written {}, deferred copy {}, other {}",
+                    e[0], e[1], e[2], e[3], e[4], e[5], e[6], e[7]
+                );
+            }
         }
         #[cfg(feature = "diagnostics")]
         let copy_stats_frames = if five { std::mem::take(&mut self.copy_stats_frames) as f64 } else { 0.0 };

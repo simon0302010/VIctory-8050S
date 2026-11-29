@@ -3612,6 +3612,21 @@ impl State {
                 // This reader had it brought up to date, and nothing in the
                 // list changed since: nothing to do again.
                 let once = ready_once() && selected.is_empty() && !group.has_uav;
+                #[cfg(feature = "diagnostics")]
+                {
+                    let why = if !selected.is_empty() {
+                        1
+                    } else if group.has_uav {
+                        2
+                    } else if known.epoch != list.epoch() {
+                        3
+                    } else if !known.ready.iter().any(|(r, _)| *r == reader) {
+                        4
+                    } else {
+                        0
+                    };
+                    TABLE_AGAIN[why].fetch_add(1, Ordering::Relaxed);
+                }
                 if once
                     && known.epoch == list.epoch()
                     && let Some((_, depth)) = known.ready.iter().find(|(r, _)| *r == reader)
@@ -4488,6 +4503,13 @@ struct FreshTable {
     epoch: u64,
     ready: Vec<((usize, usize, bool, usize), bool)>,
 }
+
+/// Tables a list made before and meets again ([`State::tables`]): left as they
+/// were (0), gone through again because entries are picked by index (1),
+/// it has unordered views (2), the list changed something since (3), this
+/// reader had not had it brought up to date (4). Since the start.
+#[cfg(feature = "diagnostics")]
+pub(crate) static TABLE_AGAIN: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 
 /// Whether a table a list reads again, with nothing changed in the list
 /// since, is left as it is (`VICTORY_READY_ONCE=0`: every entry is gone
