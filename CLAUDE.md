@@ -83,6 +83,18 @@ not count). Details and numbers of everything tried are in section
   runtime/state-bench-night (loads daytime on the porch too).
 - `VICTORY_DSTORAGE_LOG` streaming log (R/S/P lines; analysis in 00000000).
 
+### User's ray-tracing session (2026-11-30, run in logs/shots-city5)
+User's own save, VICTORY_BVH_BUILDER=1 VICTORY_BVH_QUARANTINE=0, inside
+the house: **the disco lights are still there with ray tracing on**, so they
+do NOT come from the missing rays (nor from rays hitting garbage): look at
+the light/bloom/lens-flare passes themselves (the per-op tracer on a frame
+with a flare; suspects: exposure/luminance passes, the bloom chain, the
+title's lens flare reading a bright-pixel buffer, and a translation error in
+one of them). With RT on, "everything flickers black and textures glitch",
+so door-gap light and white dots could not be judged; RT on is not usable
+as it is (159 ms/frame, black faces, black flicker). Keep RT off for the
+picture work.
+
 ### Plan, in order
 1. Texture queue (bugs 2, maybe 1): log per heap_textures pass why due
    slots are passed over (counters: unmapped, tabled, recheck-unchanged,
@@ -100,6 +112,7 @@ not count). Details and numbers of everything tried are in section
    read from stale or unwritten window copies, skinning matrices.
 4. Lights (bugs 4, 5): per-op tracer on the diner frame (intro frame
    ~1500): find the pass adding the floor sheen / flares / door dots.
+   Disco lights are independent of ray tracing (user's RT session).
 5. Judge every change by screenshots over 2+ runs, and ask the user to
    look; they see problems our metrics miss.
 
