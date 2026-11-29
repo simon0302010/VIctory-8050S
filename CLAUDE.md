@@ -5,6 +5,50 @@ to build, run and measure it, everything found so far (with numbers), the
 traps, and the plan. Keep it current: when something is found, measured or
 decided, update the relevant section here **and** the README, then commit.
 
+## 00000. NEXT TASK (2026-11-29): cheaper command translation, options 6 + 1
+
+User's goal: the intro at a stable 30 fps (it runs ~20 fps, ~50 ms/frame).
+The GPU needs 25-35 ms; the rest is the CPU chain, and its critical path is
+our list calls on the title's recording threads (16-22 ms of a steady
+frame; VICTORY_TIMELINE). ExecuteIndirect: ~4,800 calls/frame x 16.5 us;
+~87,500 views made readable per frame (~0.6 us each, ~65 ms over all
+threads): `State::tables` -> `readable` (buffer views: refresh/writes;
+textures: upload_from, twin_use, ensure_state). Diagnostics already there:
+"tables met again in a list" and "lists' epochs moved" lines (draw.rs
+TABLE_AGAIN, host.rs EPOCH_WHY), "list calls by place[, parts]"
+(VICTORY_MARKS=1 for the parts), linux/bench-scene.sh for the self-running
+intro (judge the median of the last 7 frame lines over >= 2 runs, plus
+screenshots: VICTORY_CAPTURE_WORLD=1 VICTORY_CAPTURE_WORLD_ALSO=300
+VICTORY_CAPTURE='Z:\victory\logs\<dir>'; create the dir first; cutscene
+moments shift with frame rate, so compare stretches of frames).
+
+The ten options considered (estimated gain on the ~16-22 ms critical path):
+1. **Static resources** (CHOSEN, with 6): buffers/textures not written for a
+   while skip refresh/upload checks until a write is seen (guards/write
+   watch see writes). Medium (2-3 days), high (8-12 ms).
+2. Readiness shared across readers with the same entries and kinds (27% of
+   re-checks were "a reader new to it"). Low (hours), 2-4 ms.
+3. Per-view cache within a list, beyond the SRV `listed.ready` path.
+   Medium (1-2 days), 4-6 ms.
+4. Deferred checks at list Close, deduplicated per list. High (4-6 days),
+   8-15 ms, risk to the order of state changes.
+5. Translation on our own worker threads (title's list calls return at
+   once). High (1 week), ~10 ms in the intro, little in the city.
+6. **Version counters per resource** (CHOSEN, first): a write counter per
+   buffer/texture, bumped wherever writes are seen (guard faults, write
+   watch, landings, uploads, title copies); "changed since?" is one compare.
+   Foundation for 1, 3, 4. Medium (2-3 days).
+7. Flat arrays instead of hash maps/locks for descriptor lookups, table
+   hashing, heap mirror. Medium, 3-5 ms.
+8. Less lock contention in list calls (per-thread caches). Medium, 3-6 ms.
+9. Title memory in place (private memory as sections, 5b-2): no refresh for
+   in-place buffers. High (1-2 weeks), risky, 5-10 ms, less memory.
+10. GPU-side descriptors (translate the heap on the GPU; tables become
+   offsets). Very high (weeks), shader translator changes, the biggest.
+Plan agreed: 6 + 1 now, then 2 and 3; 5 and 10 later if needed. Already
+tried and reverted (no gain): no epoch move on first use; per-texture
+readiness (VICTORY_TABLE_TEXTURES); see 0000 below.
+
 ## 0000. LATEST (2026-11-29 early morning, unattended work on the intro)
 
 Goal given: copy less, need less memory, intro at a stable 30 fps.
