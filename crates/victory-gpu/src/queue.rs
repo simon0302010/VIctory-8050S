@@ -1093,6 +1093,7 @@ extern "system" fn present(
         if crate::capture::listed(frame) {
             before_sync();
             crate::capture::dump_targets(frame);
+            crate::descriptor::audit_heaps();
             crate::capture::trace_flush();
             crate::bufdump::dump(frame);
         }

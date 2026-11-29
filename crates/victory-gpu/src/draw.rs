@@ -2574,6 +2574,22 @@ impl State {
                     continue;
                 }
                 host.texture_slot_here(index);
+                #[cfg(feature = "diagnostics")]
+                if let Some((target, [tw, th, tf, tat])) = crate::resource::target_holding(address) {
+                    static SAID: std::sync::Mutex<std::collections::BTreeSet<(u64, u64)>> =
+                        std::sync::Mutex::new(std::collections::BTreeSet::new());
+                    if SAID.lock().unwrap_or_else(|e| e.into_inner()).insert((address, tat)) {
+                        tracing::warn!(
+                            slot = index,
+                            address = format_args!("{address:#x}"),
+                            view = ?resource,
+                            target = ?target,
+                            target_kind = ?(tw, th, tf),
+                            target_at = format_args!("{tat:#x}"),
+                            "a texture picked by index lies in the memory of a texture the host renders to: it is filled from title memory, which the host's drawing never reaches"
+                        );
+                    }
+                }
                 there = Some(mapped);
                 if mapped < len {
                     if mapped <= host.texture_slot_mapped(index) {
@@ -3001,7 +3017,7 @@ impl State {
             // places of the table; each writes one image only.)
             // (The fallbacks write more images: the R11G11B10 one of
             // the picture's half size is the reflected light.)
-            Role::Reflect => t
+            Role::Reflect | Role::Filter => t
                 .used
                 .iter()
                 .filter(|u| u.kind == ResourceType::Uav && u.root == RootType::Table)
@@ -3016,7 +3032,7 @@ impl State {
         let image = entry(ResourceType::Uav, at);
         let depth = match role {
             Role::Resolve => entry(ResourceType::Srv, DEPTH),
-            Role::Radiance | Role::Air | Role::Reflect => image,
+            Role::Radiance | Role::Air | Role::Reflect | Role::Filter => image,
         };
         let (Some((of, image)), Some((seen, depth))) = (image, depth) else {
             once!(?role, "no stand-in for the indirect light: other tables");
@@ -3034,7 +3050,7 @@ impl State {
             Role::Resolve => entry(ResourceType::Uav, GLOSS)
                 .filter(|(g, _)| g.Format.0 == 26 && (g.Width, g.Height) == (of.Width, of.Height))
                 .map(|(_, view)| view),
-            Role::Radiance | Role::Air | Role::Reflect => None,
+            Role::Radiance | Role::Air | Role::Reflect | Role::Filter => None,
         };
         crate::ambient::after(list, role, &Views {
             image,
@@ -3151,7 +3167,7 @@ impl State {
                 crate::resource::host_made(t as This).map(|r| {
                     // SAFETY: a live resource.
                     let d = unsafe { r.GetDesc() };
-                    format!("{t:#x} {}x{} f{}", d.Width, d.Height, d.Format.0)
+                    format!("{t:#x} {}x{} f{} mem {:#x}", d.Width, d.Height, d.Format.0, crate::resource::title_address(t as This))
                 })
             };
             let targets: Vec<String> = self.targets.iter().filter_map(|&t| described(t)).collect();

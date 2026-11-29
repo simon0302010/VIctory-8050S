@@ -2803,6 +2803,26 @@ pub(crate) fn texture_memory(this: This) -> Option<(*const u8, ResourceDesc)> {
     (r.desc.dimension != BUFFER).then(|| (r.data().cast_const(), r.desc))
 }
 
+/// The texture the host renders to or writes whose memory holds `address`
+/// (diagnostics): it, its width, height, format and memory.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn target_holding(address: u64) -> Option<(This, [u64; 4])> {
+    let targets = TARGETS_AT.lock().unwrap_or_else(|e| e.into_inner());
+    let (&at, &t) = targets.range(..=address).next_back()?;
+    let r = resource(t as This);
+    let len = footprint(&r.desc).map_or(0, |i| i.size);
+    (address < at + len).then(|| (t as This, [r.desc.width, u64::from(r.desc.height), u64::from(r.desc.format), at]))
+}
+
+/// Where a resource's memory is in the title's address space (diagnostics).
+#[cfg(feature = "diagnostics")]
+pub(crate) fn title_address(this: This) -> u64 {
+    if this.is_null() {
+        return 0;
+    }
+    resource(this).data() as u64
+}
+
 /// A buffer's host memory and size; `None` for textures.
 pub(crate) fn buffer_bytes(this: This) -> Option<(*mut u8, u64)> {
     if this.is_null() {

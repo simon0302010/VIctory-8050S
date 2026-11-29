@@ -1094,6 +1094,12 @@ pub(crate) fn trace_before(list: &crate::host::HostList, resource: crate::object
         return;
     }
     if trace_box().is_some() {
+        // (`VICTORY_TRACE_FORMAT=<dxgi format>`: only textures of it.)
+        static FORMAT: std::sync::OnceLock<Option<i32>> = std::sync::OnceLock::new();
+        let only = *FORMAT.get_or_init(|| std::env::var("VICTORY_TRACE_FORMAT").ok().and_then(|v| v.trim().parse().ok()));
+        if only.is_some_and(|f| f != d.Format.0) {
+            return;
+        }
         box_seen(resource, frame);
         return;
     }
@@ -1138,24 +1144,25 @@ pub(crate) fn trace_flush() {
     }
 }
 
-/// `VICTORY_TRACE_BOX=<x>,<y>,<w>,<h>` with `VICTORY_TRACE_TARGET` and
+/// `VICTORY_TRACE_BOX=<x>,<y>,<w>,<h>[,<x>,...]` (one or more boxes) with `VICTORY_TRACE_TARGET` and
 /// `VICTORY_CAPTURE_FRAMES`: instead of whole snapshots before the passes
 /// that bind them, a box of every texture of that size bound as a target or
 /// unordered view in the frame so far is copied out after EVERY draw and
 /// dispatch of the listed frames (into one read-back buffer of 256 MiB),
 /// and written at the present as `traceboxes-<frame>.bin`: records of
-/// seq u64, resource u64, list u64, width, height, row pitch, format (u32
-/// each), then the rows. A line `TBOX <seq>` in the ops listing marks each
+/// seq u64, resource u64, list u64, x, y, width, height, row pitch, format
+/// (u32 each), then the rows. A line `TBOX <seq>` in the ops listing marks each
 /// op. The first op after which the box shows the artifact names the pass.
 /// Run with `VICTORY_BIND_CACHE=0`.
 #[cfg(feature = "diagnostics")]
-fn trace_box() -> Option<[u32; 4]> {
-    static BOX: std::sync::OnceLock<Option<[u32; 4]>> = std::sync::OnceLock::new();
-    *BOX.get_or_init(|| {
-        let v = std::env::var("VICTORY_TRACE_BOX").ok()?;
+fn trace_box() -> Option<&'static [[u32; 4]]> {
+    static BOX: std::sync::OnceLock<Vec<[u32; 4]>> = std::sync::OnceLock::new();
+    let boxes = BOX.get_or_init(|| {
+        let v = std::env::var("VICTORY_TRACE_BOX").unwrap_or_default();
         let n: Vec<u32> = v.split(',').filter_map(|s| s.trim().parse().ok()).collect();
-        (n.len() == 4).then(|| [n[0], n[1], n[2], n[3]])
-    })
+        n.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect()
+    });
+    (!boxes.is_empty()).then_some(boxes.as_slice())
 }
 
 /// The traced textures seen this frame, and the boxes taken: (seq,
@@ -1164,7 +1171,7 @@ fn trace_box() -> Option<[u32; 4]> {
 struct Boxes {
     frame: u64,
     seen: Vec<usize>,
-    taken: Vec<(u64, usize, usize, D3D12_PLACED_SUBRESOURCE_FOOTPRINT)>,
+    taken: Vec<(u64, usize, usize, [u32; 2], D3D12_PLACED_SUBRESOURCE_FOOTPRINT)>,
     buffer: Option<ID3D12Resource>,
     used: u64,
 }
@@ -1184,7 +1191,7 @@ fn box_seen(resource: crate::object::This, frame: u64) {
         boxes.frame = frame;
         boxes.seen.clear();
     }
-    if !boxes.seen.contains(&(resource as usize)) && boxes.seen.len() < 12 {
+    if !boxes.seen.contains(&(resource as usize)) && boxes.seen.len() < 32 {
         boxes.seen.push(resource as usize);
     }
 }
@@ -1194,7 +1201,7 @@ fn box_seen(resource: crate::object::This, frame: u64) {
 pub(crate) fn trace_after(list: &crate::host::HostList) {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
     static SEQ: AtomicU64 = AtomicU64::new(0);
-    let Some([bx, by, bw, bh]) = trace_box() else { return };
+    let Some(areas) = trace_box() else { return };
     let frame = crate::queue::presented() + 1;
     if !listed(frame) {
         return;
@@ -1209,7 +1216,7 @@ pub(crate) fn trace_after(list: &crate::host::HostList) {
     };
     let seq = SEQ.fetch_add(1, Relaxed);
     let mut any = false;
-    for resource in seen {
+    for (resource, &[bx, by, bw, bh]) in seen.iter().flat_map(|&r| areas.iter().map(move |a| (r, a))) {
         let Some(copy) = crate::resource::host_copy(resource as crate::object::This) else { continue };
         // SAFETY: a live resource.
         let mut d = unsafe { copy.texture.GetDesc() };
@@ -1256,7 +1263,7 @@ pub(crate) fn trace_after(list: &crate::host::HostList) {
         let Some(buffer) = boxes.buffer.clone() else { return };
         boxes.used = offset + total;
         footprint.Offset = offset;
-        boxes.taken.push((seq, resource, std::ptr::from_ref(list) as usize, footprint));
+        boxes.taken.push((seq, resource, std::ptr::from_ref(list) as usize, [x0, y0], footprint));
         drop(boxes);
         crate::list::ensure_state(list, resource as crate::object::This, 0x800);
         // SAFETY: an open list; live resources; the box lies in the texture.
@@ -1302,7 +1309,7 @@ fn trace_boxes_flush() {
             return;
         }
         let mut out = Vec::new();
-        for (seq, resource, list, footprint) in taken {
+        for (seq, resource, list, [x0, y0], footprint) in taken {
             let f = footprint.Footprint;
             let rows = std::slice::from_raw_parts(
                 data.cast::<u8>().add(footprint.Offset as usize),
@@ -1311,7 +1318,7 @@ fn trace_boxes_flush() {
             out.extend_from_slice(&seq.to_le_bytes());
             out.extend_from_slice(&(resource as u64).to_le_bytes());
             out.extend_from_slice(&(list as u64).to_le_bytes());
-            for v in [f.Width, f.Height, f.RowPitch, f.Format.0 as u32] {
+            for v in [x0, y0, f.Width, f.Height, f.RowPitch, f.Format.0 as u32] {
                 out.extend_from_slice(&v.to_le_bytes());
             }
             out.extend_from_slice(rows);

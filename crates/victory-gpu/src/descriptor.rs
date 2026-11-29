@@ -2198,3 +2198,69 @@ mod tests {
         assert_ne!(slot::<extern "system" fn(This) -> u64>(h, 0x48)(h), address);
     }
 }
+
+/// Diagnostics, at a listed frame (`VICTORY_HEAP_AUDIT=1`): every view record
+/// in the shader-visible heaps whose view is of a texture the host draws or
+/// writes, and whose host slot is not made from it; counted, the first 40 said.
+#[cfg(all(windows, feature = "diagnostics"))]
+pub(crate) fn audit_heaps() {
+    if std::env::var_os("VICTORY_HEAP_AUDIT").is_none_or(|v| v != "1") {
+        return;
+    }
+    let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+    let (mut seen, mut wrong, mut said) = (0u64, 0u64, 0u32);
+    for &(start, _end, at) in heaps.iter() {
+        // SAFETY: registered heaps are live.
+        let heap = unsafe { &*(at as *const Heap) };
+        let (Some(Some(host)), Some(step)) = (heap.host.get(), increment(heap.desc.kind)) else { continue };
+        if heap.samplers() {
+            continue;
+        }
+        let count = heap.desc.count.min(host.count());
+        let mut bytes = vec![0u8; count as usize * step as usize];
+        if !crate::host::read_into(start as *const u8, &mut bytes) {
+            continue;
+        }
+        for index in 0..count {
+            let r = &bytes[index as usize * step as usize..][..12];
+            let word = |n: usize| u32::from_le_bytes(r[4 * n..4 * n + 4].try_into().unwrap_or_default());
+            if word(0) != VIEW_TAG {
+                continue;
+            }
+            let Some(view) = view_at(word(1), word(2)) else { continue };
+            let View::Shader(resource, _) = view else { continue };
+            let Some(t) = crate::resource::host_made(resource as This) else { continue };
+            if crate::resource::buffer_bytes(resource as This).is_some() || crate::resource::title_fills(resource as This) {
+                continue;
+            }
+            // (`VICTORY_HEAP_AUDIT_DIM=<w>x<h>`: only textures of that size.)
+            if let Ok(dim) = std::env::var("VICTORY_HEAP_AUDIT_DIM") {
+                // SAFETY: a live resource.
+                let d = unsafe { t.GetDesc() };
+                if format!("{}x{}", d.Width, d.Height) != dim.trim() {
+                    continue;
+                }
+            }
+            seen += 1;
+            let key = u64::from(word(2)) << 32 | u64::from(word(1));
+            let made = host.made_key(index);
+            if made != key {
+                wrong += 1;
+                if said < 40 {
+                    said += 1;
+                    // SAFETY: a live resource.
+                    let d = unsafe { t.GetDesc() };
+                    tracing::warn!(
+                        index,
+                        resource = format_args!("{resource:#x}"),
+                        size = ?(d.Width, d.Height, d.Format.0),
+                        made = format_args!("{made:#x}"),
+                        key = format_args!("{key:#x}"),
+                        "heap audit: a slot's record views a texture the host draws, and its host slot is not made from it"
+                    );
+                }
+            }
+        }
+    }
+    tracing::info!(seen, wrong, "heap audit: slots viewing textures the host draws, and those whose host slot is not made from their record");
+}

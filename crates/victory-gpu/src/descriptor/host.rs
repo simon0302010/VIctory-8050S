@@ -420,6 +420,42 @@ fn note_before(index: u32, was: u64, by: &'static str) {
     }
 }
 
+/// `VICTORY_WATCH_DIM=<w>x<h>` (diagnostics): every slot made from a view of
+/// a texture of that size is said, with the view (up to 400).
+#[cfg(feature = "diagnostics")]
+fn watch_dim(index: u32, view: &View, for_draw: bool, shown: u64, key: u64) {
+    static DIM: std::sync::OnceLock<Option<(u64, u32)>> = std::sync::OnceLock::new();
+    let Some((w, h)) = *DIM.get_or_init(|| {
+        let v = std::env::var("VICTORY_WATCH_DIM").ok()?;
+        let (w, h) = v.trim().split_once('x')?;
+        Some((w.parse().ok()?, h.parse().ok()?))
+    }) else {
+        return;
+    };
+    let (dw, dh) = match view {
+        View::Shader(r, _) | View::Unordered(r, ..) => match crate::resource::host_made(*r as crate::object::This) {
+            // SAFETY: a live resource.
+            Some(t) => {
+                let d = unsafe { t.GetDesc() };
+                (d.Width, d.Height)
+            }
+            None => return,
+        },
+        // (8-bit colour formats only: block-compressed ones of the size are
+        // many.)
+        View::Placed(_, r, _) if matches!(r[8], 27..=32 | 87..=93) => (u64::from(r[4]) | u64::from(r[5]) << 32, r[6]),
+        _ => return,
+    };
+    if (dw, dh) != (w, h) || shown == key {
+        return;
+    }
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    if N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 400 {
+        let text: String = format!("{view:?}").chars().take(240).collect();
+        tracing::warn!(index, for_draw, shown = format_args!("{shown:#x}"), key = format_args!("{key:#x}"), frame = crate::frame::current(), "a slot views a watched texture: {text}");
+    }
+}
+
 /// A 1x1 gray texture, in the place of one that is not there yet.
 fn neutral() -> Option<&'static ID3D12Resource> {
     static TEXTURE: std::sync::OnceLock<Option<ID3D12Resource>> = std::sync::OnceLock::new();
@@ -3421,6 +3457,10 @@ impl HostHeap {
         let held = self.made.lock(index);
         let shown = self.made.get(index).unwrap_or(0);
         let view = (tag == VIEW_TAG).then(|| view_at(i, generation)).flatten();
+        #[cfg(feature = "diagnostics")]
+        if let Some(v) = &view {
+            watch_dim(index, v, for_draw, shown, key);
+        }
         let Some(view) = view else {
             // Not a view of ours (never written, or of a resource the
             // title released): nothing to read.
@@ -3546,6 +3586,12 @@ impl HostHeap {
             self.unmake_stale(index, stale);
         }
         Some(view)
+    }
+
+    /// The key slot `index` was made from (0: none), for the audit.
+    #[cfg(feature = "diagnostics")]
+    pub(crate) fn made_key(&self, index: u32) -> u64 {
+        self.made.get(index).unwrap_or(0)
     }
 
     /// Whether slot `index` was made from no record: what [`HostHeap::mirror`]

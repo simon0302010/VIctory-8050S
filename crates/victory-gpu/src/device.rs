@@ -388,6 +388,25 @@ extern "system" fn unknown_pipeline<const SLOT: usize>(
         let first = description
             .as_ref()
             .and_then(|w| words(w[0] as usize));
+        // (The pairs that look like pointer and length, and the two words
+        // after them: their first bytes.)
+        #[cfg(windows)]
+        if calls <= 6 && let Some(w) = &description {
+            let bytes = |at: u64, n: usize| -> String {
+                let mut b = vec![0u8; n.min(512)];
+                if at != 0 && crate::host::read_into(at as *const u8, &mut b) {
+                    b.iter().map(|x| format!("{x:02x}")).collect()
+                } else {
+                    "unreadable".into()
+                }
+            };
+            for i in [1usize, 3, 5, 7] {
+                tracing::warn!(slot = format_args!("{:#x}", SLOT), calls, word = i, len = w[i + 1], "pair: {}", bytes(w[i], w[i + 1] as usize));
+            }
+            for i in [9usize, 10, 13, 15] {
+                tracing::warn!(slot = format_args!("{:#x}", SLOT), calls, word = i, "word points at: {}", bytes(w[i], 256));
+            }
+        }
         tracing::warn!(
             slot = format_args!("{:#x}", SLOT),
             calls,

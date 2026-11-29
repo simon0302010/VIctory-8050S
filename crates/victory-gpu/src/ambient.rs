@@ -54,6 +54,12 @@ pub(crate) enum Role {
     /// Resolves the traced reflections (`CS_RaytracingResolve_*`, one per
     /// kind of material) into the picture's reflected light.
     Reflect,
+    /// Filters the probes' glossy light (`CS_SpatialFilter*`) after the
+    /// resolve: it writes the image the resolve's bound ([`GLOSS`]) held
+    /// anew from what the probes traced, so the bound was undone (diner
+    /// floor: 3 after the resolve, 11 after the filter, peaks of 40, against
+    /// 0.5 of light around; eyes glassy and mirroring the sky indoors).
+    Filter,
 }
 
 /// The program's part in this, by its name in the container.
@@ -67,6 +73,8 @@ pub(crate) fn role(container: &[u8]) -> Option<Role> {
         Some(Role::Air)
     } else if has(b"CS_RaytracingResolve_") || (has(b"CS_DeferredFallbacks") && has(b"_SkyProbe")) {
         Some(Role::Reflect)
+    } else if has(b"CS_SpatialFilter_") {
+        Some(Role::Filter)
     } else {
         None
     }
@@ -638,8 +646,11 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     if role == Role::Reflect && (constant > 0.0 || reflect() == 0.0) {
         return false;
     }
+    if role == Role::Filter && (constant > 0.0 || gloss() == 0.0) {
+        return false;
+    }
     // (Twice for each role.)
-    static SAID: Mutex<[u32; 4]> = Mutex::new([0; 4]);
+    static SAID: Mutex<[u32; 5]> = Mutex::new([0; 5]);
     {
         let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
         let said = &mut said[role as usize];
@@ -692,6 +703,10 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
             }
             Role::Reflect => {
                 l.SetComputeRoot32BitConstant(0, reflect().to_bits(), 10);
+                run(&pass.gloss, views.size[0].div_ceil(8), views.size[1].div_ceil(8), 1);
+            }
+            Role::Filter => {
+                l.SetComputeRoot32BitConstant(0, gloss().to_bits(), 10);
                 run(&pass.gloss, views.size[0].div_ceil(8), views.size[1].div_ceil(8), 1);
             }
             Role::Air => run(&pass.air, views.size[0].div_ceil(8), views.size[1].div_ceil(8), views.slices.div_ceil(2)),
