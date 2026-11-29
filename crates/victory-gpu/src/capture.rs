@@ -173,7 +173,30 @@ pub(crate) fn wanted(n: u64) -> bool {
     // run, so single frames cannot be compared between runs).
     let first = WORLD.load(std::sync::atomic::Ordering::Relaxed);
     let in_world = world_on() && first != u64::MAX && n > first && (n - first).is_multiple_of(8);
-    folder().is_some() && (n.is_power_of_two() || listed(n) || before_world || in_world)
+    folder().is_some() && (n.is_power_of_two() || listed(n) || before_world || in_world || timed(n))
+}
+
+/// `VICTORY_CAPTURE_EVERY_MS=<ms>`: a frame every so many milliseconds too
+/// (for a played session: what the screen showed, through all of it).
+fn timed(n: u64) -> bool {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    static FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
+    static AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    let ms = *MS.get_or_init(|| std::env::var("VICTORY_CAPTURE_EVERY_MS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0));
+    if ms == 0 {
+        return false;
+    }
+    if FRAME.load(Relaxed) == n {
+        return true;
+    }
+    let mut at = AT.lock().unwrap_or_else(|e| e.into_inner());
+    if at.is_some_and(|t| t.elapsed().as_millis() < u128::from(ms)) {
+        return false;
+    }
+    *at = Some(std::time::Instant::now());
+    FRAME.store(n, Relaxed);
+    true
 }
 
 /// Saves 8-bit RGBA or BGRA rows (`pitch` bytes apart) as frame `n`.

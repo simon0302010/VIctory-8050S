@@ -26,6 +26,16 @@ decided, update the relevant section here **and** the README, then commit.
   captures) with interior lighting gone while watching, the next right:
   not reproduced in the captured runs; if it shows again, try =0.
 
+- **City drive 3 (run-1795976951, 7 min, night, VICTORY_CAPTURE_EVERY_MS=5000
+  (new) into logs/shots-city3):** windows 5,276 -> 3,050 MB, pool in use 15.5
+  -> 13.7 GB, card budget 7.3 -> 8.5 GB, texture passes without room 7,676 ->
+  2,531. Frame time not better (median 63 vs 57; heavier downtown scenes, a
+  capture stall every 5 s; per draw band about equal). Screenshots: no
+  indirect light at all (only direct lamp cones, emissive signs light
+  nothing, unlit parts pitch black) = ray tracing off + the indirect-light
+  stand-in never running (its RAISE shader: E5005 InterlockedAdd on
+  RWByteAddressBuffer under Wine's compiler); black blotches on car bodies.
+
 ## 0000000. RESULTS (2026-11-29 afternoon): intro 47.7-50.5 -> 39.6-41.8 ms a frame
 
 New Linux defaults (apps/victory/src/main.rs, all env-overridable): VICTORY_THIN=1,
