@@ -5,6 +5,104 @@ to build, run and measure it, everything found so far (with numbers), the
 traps, and the plan. Keep it current: when something is found, measured or
 decided, update the relevant section here **and** the README, then commit.
 
+## 000000000. RESUME HERE (2026-11-30): fix the picture bugs
+
+The user's current task: **fix the picture bugs below for real** (they
+were all there before this session; workarounds that only clamp outputs do
+not count). Details and numbers of everything tried are in section
+00000000 just below; this section is the plan.
+
+### The bugs (user's words, with what is known)
+1. **Objects vanish and slowly fade back in** (a trash can, trees; things
+   that should stay). Caught: every-frame capture `logs/shots-fsr`, porch,
+   still camera: a tree gone frames ~1751-1940, then fades in (dither).
+   NOT ray tracing (same with VICTORY_BVH_BUILDER=1, `logs/shots-rtall`),
+   NOT dstorage speed, NOT refused memory, NOT XMemGetWorkingSetStatistics
+   (never called). Suspects: our texture/heap queue, the title's
+   visibility/culling reading GPU results we land late or never, LOD swaps.
+2. **Textures take ages to load; textures flicker between black and
+   textured; some stay black.** User session run-1795985692: 500-1,700
+   texture slots due at every memory line ("oldest written" up to 1,114
+   frames ago), thousands "waiting for their memory", yet only ~35 MB/frame
+   of the 192 MB staging budget used and no room refusals. Suspects:
+   `draw.rs heap_textures` passing due slots over (unmapped, tabled,
+   rechecks, the 250 ms span), `descriptor/host.rs texture_slot_gone`
+   (memory unmapped 3 s -> slot made null = black; VICTORY_TEXTURE_AWAY_MS).
+3. **Huge black planes glitching through the world** (also in the intro;
+   user screenshots: wedges converging on a far point = vertices with
+   broken positions, w near 0). Not yet caught in our captures.
+4. **Disco lights**: small lamps flare over the screen; rainbow dots on
+   glass/reflective things.
+5. **Interiors wrongly lit** (intro diner, store): floor/tables sheened
+   blue-white, white dots and light through door frames/slits, a
+   background man's eyes glow. Stays with VICTORY_AMBIENT_GLOSS=0.3 and
+   VICTORY_AMBIENT_REFLECT=0.3, so not those images. Suspect: local lights
+   without their ray-traced shadows (the plasma globe on the counter lights
+   the floor through everything).
+6. Noise/flicker in general: much better with the title's own upscaler
+   (now default), not gone.
+
+### Done this session (defaults, all env-overridable; see 00000000)
+- VICTORY_UPSCALER=6 Linux default (FSR4 falls back "NewBE", combs and
+  flickers 2-3% of still pixels; =7 brings it back).
+- victory_shader `rays_miss()`: without VICTORY_BVH_BUILDER=1 every
+  image_bvh_intersect_ray misses (VICTORY_RAYS_MISS=0: walk unbuilt
+  structures as before). In the shader cache key: **a different switch
+  value needs `victory-sandbox warm` (~4 min) or every shader translates
+  on the spot.** Warmed now: default, RAYS_MISS=0, BVH_BUILDER=1.
+- ambient stand-in compiles under Wine (it never ran before), Role::Reflect
+  caps CS_RaytracingResolve_* and CS_DeferredFallbacks*_SkyProbe output at
+  2x the light around (hooked after Dispatch AND ExecuteIndirect).
+- Windows of title memory over committed stretches (VICTORY_WINDOW_RUNS).
+
+### Tools (diagnostics build)
+- `VICTORY_CAPTURE_EVERY_MS=<ms>` screenshots by time (1 = every frame).
+- `VICTORY_DUMP_TARGETS=1 VICTORY_DUMP_RAW=1 VICTORY_CAPTURE_FRAMES=<n>`:
+  every target of frame n as PNG + raw (16-byte header w,h,pitch,format),
+  NaN/Inf/huge counts per float target in the log ("bad values"), and
+  `frame-<n>-ops.txt` (every op with shader hashes and tables; join lines
+  with awk on `^[0-9]+ list `).
+- `VICTORY_TRACE_TARGET=<w>x<h>` (+ CAPTURE_FRAMES, VICTORY_BIND_CACHE=0):
+  raw snapshots before draws/dispatches binding a texture of that size.
+  Only hooks target binding and table UAVs: caught 7 snapshots of the
+  diner frame. **Next step for it:** a hook after EVERY draw/dispatch
+  (draw.rs: after `self.drew(..)` and after `buffers_written()`), copying a
+  small box (e.g. 64x64 around the artifact, `VICTORY_TRACE_BOX`) so
+  memory stays small; then the first op whose box changes to the artifact
+  names the pass.
+- Shader names: `VICTORY_SHADER_SAVE='Z:\victory\logs\shaders'` saves
+  containers; `strings -n 8 logs/shaders/<hash>.<stage>.cdxil | grep -E
+  '^(CS|PS|VS|MS)_'`. 8,452 saved already.
+- Analysis scripts in linux/check/picture/:
+  ff.py (fireflies in raw dumps), tn.py (frame-to-frame flicker of still
+  pixels), planes.py, corr.py (frame time vs VRAM), ffmap.py.
+- `linux/bench-city.sh` (city bench save; spawn varies: porch, kitchen,
+  street; BENCH_DRIVE="80-300:W" walks), `linux/bench-scene.sh` (intro;
+  diner ~frames 1300-2000, cell ~2400+; same shots every run, timing
+  shifts by tens of frames). Night: copy of the user's save in
+  runtime/state-bench-night (loads daytime on the porch too).
+- `VICTORY_DSTORAGE_LOG` streaming log (R/S/P lines; analysis in 00000000).
+
+### Plan, in order
+1. Texture queue (bugs 2, maybe 1): log per heap_textures pass why due
+   slots are passed over (counters: unmapped, tabled, recheck-unchanged,
+   budget/span stop) and the delay from "runtime mapped the memory"
+   (texture_slots_remapped) to upload; log every texture_slot_gone with
+   how long the slot stays null. Fix what holds them.
+2. Vanishing objects (bug 1): with the porch tree case (bench-city, every
+   frame), find which draws draw the tree in a frame where it is there vs
+   gone (ops listing diff); if its draws are absent, look at what decides
+   (indirect args/counts written by culling compute: are they landed and
+   current? VICTORY_LATE_WAIT=0 as an A/B); if present, its textures/
+   vertex data.
+3. Black planes (bug 3): every-frame capture until one shows (intro too),
+   then the per-op tracer (box) on that frame; suspects: vertex/mesh data
+   read from stale or unwritten window copies, skinning matrices.
+4. Lights (bugs 4, 5): per-op tracer on the diner frame (intro frame
+   ~1500): find the pass adding the floor sheen / flares / door dots.
+5. Judge every change by screenshots over 2+ runs, and ask the user to
+   look; they see problems our metrics miss.
+
 ## 00000000. MEMORY (2026-11-29 evening): windows over committed stretches
 
 - The card's own and the shared memory are ONE pool here: the GTT, 15.7 GB
