@@ -153,9 +153,11 @@ const _: () = assert!(offset_of!(List, pipeline_shadow) + 32 == 0x560);
 pub(crate) fn with_state(this: This, f: impl FnOnce(&crate::host::HostList, &mut crate::draw::State)) {
     let Some(list) = host_list(this) else { return };
     #[cfg(feature = "diagnostics")]
-    let started = std::time::Instant::now();
-    #[cfg(feature = "diagnostics")]
-    crate::copystat::call_begins(started, std::panic::Location::caller());
+    let started = crate::copystat::call_times().then(|| {
+        let started = std::time::Instant::now();
+        crate::copystat::call_begins(started, std::panic::Location::caller());
+        started
+    });
     // SAFETY: the title passes one of our lists.
     let state = unsafe { &(*this.cast::<List>()).state };
     let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
@@ -164,7 +166,9 @@ pub(crate) fn with_state(this: This, f: impl FnOnce(&crate::host::HostList, &mut
     f(list, &mut state);
     drop(state);
     #[cfg(feature = "diagnostics")]
-    crate::copystat::recorded_at(started, std::panic::Location::caller());
+    if let Some(started) = started {
+        crate::copystat::recorded_at(started, std::panic::Location::caller());
+    }
 }
 
 /// The submission of `lists` has run: each gives its descriptor tables'

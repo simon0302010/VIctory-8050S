@@ -470,7 +470,7 @@ struct Counting;
 unsafe impl std::alloc::GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
         // SAFETY: the caller's contract, passed on.
-        let at = unsafe { std::alloc::System.alloc(layout) };
+        let at = unsafe { crate::heap::alloc(layout) };
         if !at.is_null() {
             own(layout.size(), true);
             big(at, layout.size(), true);
@@ -480,7 +480,7 @@ unsafe impl std::alloc::GlobalAlloc for Counting {
 
     unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {
         // SAFETY: the caller's contract, passed on.
-        let at = unsafe { std::alloc::System.alloc_zeroed(layout) };
+        let at = unsafe { crate::heap::alloc_zeroed(layout) };
         if !at.is_null() {
             own(layout.size(), true);
             big(at, layout.size(), true);
@@ -492,7 +492,7 @@ unsafe impl std::alloc::GlobalAlloc for Counting {
         own(layout.size(), false);
         big(at, layout.size(), false);
         // SAFETY: the caller's contract, passed on.
-        unsafe { std::alloc::System.dealloc(at, layout) };
+        unsafe { crate::heap::dealloc(at, layout) };
     }
 
     unsafe fn realloc(&self, at: *mut u8, layout: std::alloc::Layout, size: usize) -> *mut u8 {
@@ -1193,9 +1193,41 @@ crate::fast_local! {
 
 /// Whether list calls are timed by part (`VICTORY_MARKS=1`; each mark costs
 /// some 0.3 us, which the parts then include).
+#[inline]
 fn marks_on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_MARKS").is_some_and(|v| v == "1"))
+    // (A plain load: marks are made several times a view, and the lazy
+    // switch's call was 2% of the threads that translate list calls.)
+    static ON: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
+    match ON.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => false,
+        1 => true,
+        _ => {
+            let on = std::env::var_os("VICTORY_MARKS").is_some_and(|v| v == "1");
+            ON.store(u8::from(on), std::sync::atomic::Ordering::Relaxed);
+            on
+        }
+    }
+}
+
+/// Whether each list call is timed (its place, the recording time per frame,
+/// the timeline's spans): with `VICTORY_CALL_TIMES=1`, `VICTORY_MARKS=1` or a
+/// timeline. Two clock reads and the sums a call were 3.5% of the threads that
+/// translate list calls (city profile, 2026-11-29), which hold the frame's
+/// CPU time there.
+#[inline]
+pub(crate) fn call_times() -> bool {
+    static ON: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
+    match ON.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => false,
+        1 => true,
+        _ => {
+            let on = std::env::var_os("VICTORY_CALL_TIMES").is_some_and(|v| v == "1")
+                || marks_on()
+                || std::env::var_os("VICTORY_TIMELINE").is_some();
+            ON.store(u8::from(on), std::sync::atomic::Ordering::Relaxed);
+            on
+        }
+    }
 }
 
 /// A list call begins at `started`, called from `at` ([`recorded_at`] ends it).
@@ -1207,6 +1239,7 @@ pub(crate) fn call_begins(started: std::time::Instant, at: &'static std::panic::
 
 /// The part of the list call under way since its last mark (or its start)
 /// was `label`.
+#[inline]
 pub(crate) fn mark(label: &'static str) {
     if !marks_on() {
         return;
