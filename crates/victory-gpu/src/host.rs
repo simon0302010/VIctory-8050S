@@ -551,26 +551,64 @@ fn sweep() {
         return;
     }
     static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let now = now_ms();
-    let last = LAST.load(Ordering::Relaxed);
-    if now < last + 1000
-        || LAST
-            .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
-            .is_err()
-    {
-        return;
+    // The parts of a round, one a submission (`VICTORY_SWEEP_SPREAD=0`: all at
+    // once, as before): all at once they stood the submitting thread 12-14 ms
+    // once a second, and the frame with it (timeline tl3, 2026-11-29).
+    static PART: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(PARTS);
+    const PARTS: u32 = 5;
+    static SPREAD: OnceLock<bool> = OnceLock::new();
+    let spread = *SPREAD.get_or_init(|| std::env::var_os("VICTORY_SWEEP_SPREAD").is_none_or(|v| v != "0"));
+    let part = PART.load(Ordering::Relaxed);
+    if part >= PARTS {
+        let now = now_ms();
+        let last = LAST.load(Ordering::Relaxed);
+        if now < last + 1000
+            || LAST
+                .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+                .is_err()
+        {
+            return;
+        }
+        PART.store(0, Ordering::Relaxed);
     }
-    #[cfg(feature = "diagnostics")]
-    crate::book::check();
-    crate::residency::refresh();
-    if crate::residency::pressured() {
-        trim_spare_chunks();
+    let mut part = PART.load(Ordering::Relaxed);
+    loop {
+        match part {
+            0 => {
+                let _span = crate::timeline::span("the sweep: residency, pools, the pipeline library");
+                #[cfg(feature = "diagnostics")]
+                crate::book::check();
+                crate::residency::refresh();
+                if crate::residency::pressured() {
+                    trim_spare_chunks();
+                }
+                crate::pool::room(host().and_then(|h| h.video_memory()));
+                crate::pipeline::trim_library();
+            }
+            1 => {
+                let _span = crate::timeline::span("the sweep: copies");
+                crate::shadow::let_go_idle();
+            }
+            2 => {
+                let _span = crate::timeline::span("the sweep: textures' staging");
+                crate::texture::let_go_idle();
+            }
+            3 => {
+                let _span = crate::timeline::span("the sweep: resources");
+                // A window of the textures a submission, until a pass is done.
+                if !crate::resource::let_go_idle() && spread {
+                    PART.store(3, Ordering::Relaxed);
+                    return;
+                }
+            }
+            _ => {}
+        }
+        part += 1;
+        if spread || part >= PARTS {
+            break;
+        }
     }
-    crate::pool::room(host().and_then(|h| h.video_memory()));
-    crate::pipeline::trim_library();
-    crate::shadow::let_go_idle();
-    crate::texture::let_go_idle();
-    crate::resource::let_go_idle();
+    PART.store(part, Ordering::Relaxed);
 }
 
 /// The number of the newest submission begun, and of the newest of which all

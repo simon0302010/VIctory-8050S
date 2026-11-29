@@ -2176,13 +2176,22 @@ pub(crate) fn card_accounting(room: bool, due: [u64; 5], never: Vec<(u64, u64)>,
 /// Every caller uses it at once, within the title's call.
 /// Called before a submission starts, by the thread that submits.
 /// `VICTORY_TEXTURE_SWEEP=0` lets nothing go.
+///
+/// Returns whether a whole pass over the textures is done: the table is
+/// looked at a window of [`PART`] at a time, under its lock, the next window
+/// at the next call (the caller calls again, submission after submission,
+/// until a pass is done). All at once the look took 13 ms under the table's
+/// lock, which every texture the title makes or releases waits for, and the
+/// submitting thread with it (timeline tl4, 2026-11-29). With a limit of
+/// bytes to let go, the longest idle go first within a window.
+/// `VICTORY_TEXTURE_SWEEP=whole`: everything at once, as before.
 #[cfg(windows)]
-pub(crate) fn let_go_idle() {
+pub(crate) fn let_go_idle() -> bool {
     use std::sync::atomic::Ordering::Relaxed;
     const IDLE_FRAMES: u64 = 4;
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if !*ON.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_SWEEP").is_none_or(|v| v != "0")) {
-        return;
+        return true;
     }
     // Copies replaced by ones with more levels, as any let go.
     {
@@ -2212,10 +2221,19 @@ pub(crate) fn let_go_idle() {
     // and the first one.
     let (mut went, mut bytes, mut first) = (0u64, 0u64, None);
     let all = textures();
+    static WHOLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let whole = *WHOLE.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_SWEEP").is_some_and(|v| v == "whole"));
+    static FROM: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let window_from = if whole { 0 } else { FROM.load(Relaxed) };
+    let window: Vec<usize> = all.range(window_from..).take(if whole { usize::MAX } else { PART }).copied().collect();
+    let done = whole || window.len() < PART;
+    if !whole {
+        FROM.store(if done { 0 } else { window.last().map_or(0, |at| at + 1) }, Relaxed);
+    }
     // With a limit, the longest idle first.
     let mut by_age: Vec<(u64, usize)> = Vec::new();
     if most != u64::MAX {
-        for &at in all.iter() {
+        for &at in &window {
             // SAFETY: as below.
             let r = unsafe { &*(at as *const Resource) };
             let used = r.host.used.load(Relaxed);
@@ -2225,30 +2243,12 @@ pub(crate) fn let_go_idle() {
         }
         by_age.sort_unstable();
     }
-    // Without one, while textures are kept for minutes, a part of them at
-    // each look, the next one at the next: a play has over 100,000
-    // (`VICTORY_TEXTURE_SWEEP=whole`: all each time, as before).
-    const PART: usize = 8192;
-    static FROM: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    static WHOLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let whole = *WHOLE.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_SWEEP").is_some_and(|v| v == "whole"));
-    let part = if most != u64::MAX {
-        0
-    } else if whole || idle_ms < 60_000 {
-        usize::MAX
-    } else {
-        PART
-    };
-    let from = if part == PART { FROM.load(Relaxed) } else { 0 };
-    let mut looked = 0;
+    // Without one, the window in order (a play has over 100,000 textures).
     let began = std::time::Instant::now();
-    for at in all.range(from..).take(part).copied().chain(by_age.iter().map(|&(_, at)| at)) {
+    let in_order: &[usize] = if most == u64::MAX { &window } else { &[] };
+    for at in in_order.iter().copied().chain(by_age.iter().map(|&(_, at)| at)) {
         if bytes >= most {
             break;
-        }
-        looked += 1;
-        if part == PART {
-            FROM.store(if looked == PART { at + 1 } else { 0 }, Relaxed);
         }
         // SAFETY: a texture leaves the table before it is freed, under the
         // lock held here (`Drop for Resource`).
@@ -2290,6 +2290,7 @@ pub(crate) fn let_go_idle() {
     SWEPT_US[0].fetch_add(1, Relaxed);
     SWEPT_US[1].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
     SWEPT_US[2].fetch_max(began.elapsed().as_micros() as u64, Relaxed);
+    drop(all);
     if went > 0 {
         crate::host::trail(|| {
             format!(
@@ -2299,7 +2300,12 @@ pub(crate) fn let_go_idle() {
             )
         });
     }
+    done
 }
+
+/// Textures [`let_go_idle`] looks at in one call.
+#[cfg(windows)]
+const PART: usize = 8192;
 
 /// Since the start: looks of [`let_go_idle`], their microseconds, and the
 /// longest one's.
