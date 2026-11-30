@@ -1578,7 +1578,9 @@ impl State {
     pub(crate) fn bind(&mut self, list: &HostList, p: &HostPipeline, compute: bool) -> bool {
         #[cfg(feature = "diagnostics")]
         {
-            BUFDUMP.set(if compute { crate::bufdump::watched(self.pipeline as This) } else { None });
+            // (Draws too: the glass's light records, CLAUDE.md.)
+            let _ = compute;
+            BUFDUMP.set(crate::bufdump::watched(self.pipeline as This));
             let bound = self.bind_now(list, p, compute);
             BUFDUMP.set(None);
             bound

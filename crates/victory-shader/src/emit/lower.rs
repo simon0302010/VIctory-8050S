@@ -5462,6 +5462,52 @@ impl<'a> Lower<'a> {
         )
     }
 
+    /// Whether the host runs lane `src` of this wave (a non-helper
+    /// invocation there: `waveActiveBallot(true)`).
+    fn host_runs(&mut self, src: V) -> V {
+        let c = self.cur;
+        let i32t = self.s.t.i32;
+        let yes = self.s.m.bool(true);
+        let four = self.s.m.named_struct("dx.types.fouri32", vec![i32t; 4]);
+        let mask = self.s.op(c, "waveActiveBallot", Attr::NoUnwind, four, 116, &[yes]);
+        let (lo, hi) = (self.s.m.extract(c, mask, 0), self.s.m.extract(c, mask, 1));
+        let (k31, k32, one, zero) = (self.s.m.i32(31), self.s.m.i32(32), self.s.m.i32(1), self.s.m.i32(0));
+        let lower = self.s.m.cmp(c, pred::IULT, src, k32);
+        let word = self.s.m.select(c, lower, lo, hi);
+        let bit = self.s.m.bin(c, Bin::And, src, k31);
+        let bit = self.s.m.bin(c, Bin::LShr, word, bit);
+        let bit = self.s.m.bin(c, Bin::And, bit, one);
+        self.s.m.cmp(c, pred::NE, bit, zero)
+    }
+
+    /// Whether reads of lanes the host does not run are given a defined
+    /// value ([`Lower::read_lane_present`]): pixel programs, unless
+    /// `VICTORY_ABSENT_LANES=0`.
+    fn absent_lanes(&self) -> bool {
+        self.s.pixel && super::absent_lanes()
+    }
+
+    /// `x` of lane `src`, or where the host does not run that lane, `x` of
+    /// this lane (`absent`: else that value). A console pixel wave has all
+    /// its lanes; after `s_or_saveexec -1` the lanes without a pixel compute
+    /// a reduction's identity (`v_cndmask` with the live mask) and the
+    /// `dpp8`/`row_mirror`/`v_permlanex16` tree reads them. The host does not
+    /// start lanes without a pixel: reading one is undefined (it gave the
+    /// glass's light loop a garbage light range: NaN, the disco glass). This
+    /// lane's own value keeps min/max/and/or reductions exact.
+    fn read_lane_present(&mut self, x: V, src: V, absent: Option<V>) -> V {
+        if !self.absent_lanes() {
+            return self.read_lane(x, src);
+        }
+        let runs = self.host_runs(src);
+        let lane = self.lane_index();
+        let c = self.cur;
+        let safe = self.s.m.select(c, runs, src, lane);
+        let r = self.read_lane(x, safe);
+        let other = absent.unwrap_or(x);
+        self.s.m.select(self.cur, runs, r, other)
+    }
+
     /// The float value of a register value.
     fn float_of(&mut self, v: Value) -> Result<V, Why> {
         if let Some(&f) = self.floats.get(&v) {
@@ -8613,7 +8659,7 @@ impl<'a> Lower<'a> {
         {
             self.quad_read(x, [0, 1, 2, 3].map(|i| (ctrl >> (2 * i) & 3) as u8))
         } else {
-            self.read_lane(x, src)
+            self.read_lane_present(x, src, None)
         };
         let mut enable = None;
         if let Some(inside) = inside {
@@ -9440,7 +9486,7 @@ impl<'a> Lower<'a> {
                 }
                 let src = self.s.m.bin(c, Bin::Or, row, pick);
                 let r = if fetch_inactive {
-                    self.read_lane(x, src)
+                    self.read_lane_present(x, src, None)
                 } else {
                     // Ballot the console EXEC guard as well as the host's active
                     // invocations. Never shuffle from an inactive host lane.
@@ -9468,7 +9514,15 @@ impl<'a> Lower<'a> {
                         };
                         self.i32_of(inst.read(Reg::V(reg)).ok_or("a permlane old value")?)?
                     };
-                    self.s.m.select(c, active, read, fallback)
+                    let r = self.s.m.select(c, active, read, fallback);
+                    if self.absent_lanes() {
+                        // a lane the host does not run is not one the console
+                        // turned off: this lane's value (`read_lane_present`)
+                        let runs = self.host_runs(src);
+                        self.s.m.select(self.cur, runs, r, x)
+                    } else {
+                        r
+                    }
                 };
                 int(self, r)
             }
@@ -9517,7 +9571,14 @@ impl<'a> Lower<'a> {
                     self.group_sync(c2);
                     return int(self, r);
                 }
-                let r = self.read_lane(a, lane);
+                // A lane the host does not run: the first running lane's
+                // (after a reduction every lane holds the result).
+                let r = if self.absent_lanes() {
+                    let (first, _) = self.first_live_lane(a, None);
+                    self.read_lane_present(a, lane, Some(first))
+                } else {
+                    self.read_lane(a, lane)
+                };
                 int(self, r)
             }
             "v_writelane_b32" => {

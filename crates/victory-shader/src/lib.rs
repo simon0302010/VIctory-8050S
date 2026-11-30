@@ -30,7 +30,9 @@ pub mod structure;
 // translations of whatever older build first met a shader (CLAUDE.md 7c).
 // 3: typed UAVs of programs with group barriers are globally coherent, one handle per
 // descriptor (the Formula's stale reads, CLAUDE.md 0.1).
-pub const TRANSLATOR_VERSION: u32 = 3;
+// 4: pixel programs read lanes the host does not run as their own (absent_lanes: the
+// glass light loop's garbage light range, CLAUDE.md 000000000000).
+pub const TRANSLATOR_VERSION: u32 = 4;
 
 pub use dxbc::{Container, FourCC, Part};
 pub use dxil::{DxilProgram, ShaderKind, XboxExtras};
