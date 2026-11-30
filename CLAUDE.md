@@ -5,6 +5,43 @@ to build, run and measure it, everything found so far (with numbers), the
 traps, and the plan. Keep it current: when something is found, measured or
 decided, update the relevant section here **and** the README, then commit.
 
+## 000000000000000000. NOW (2026-11-30 late): glass PAUSED, textures / black flicker / frame drops / planes
+
+**User (2026-11-30, after two days on the glass without a visible fix): stop
+the disco/glass work for now.** Priorities now: (1) textures flickering black,
+loading late, low quality; (2) everything flickering black at times; (3) big
+frame drops while driving (down to ~1 fps); (4) "planes": large flat
+surfaces in odd colours through the air (user shots: a red plane over the
+road and player, a grey wall rising through the street, a dark see-through
+wall with red windows in the sky). The user offered ONE 10-minute drive.
+
+Glass, everything learned (details in the sections below):
+- Fixed: 64-lane host pixel waves (pswave32, victory-sandbox 4dd3744): the
+  NaN glass and most flares.
+- Left: (a) flares on glass in daylight/indoors = the irradiance probes'
+  light (CS_Primary_* -> SH records -> b375 0x5858-0x5f54, squared): far too
+  bright because every probe ray misses without built ray-tracing
+  structures; the glass shader computes it right. Fix lives in the probes'
+  rays (structure builder or an honest indoor stand-in), not in b375.
+  Unconfirmed: the BVH_BUILDER=1 comparison run was killed for low memory.
+  (b) rare NaN sparkles (tens of px in some frames): light-probe green sum
+  (v61/v4) and v49; not located further.
+- Tools: flags.py taps (many registers per run), VICTORY_CODE_PATCH,
+  VICTORY_TRACE_ONLY, VICTORY_WATCH_SLOTS; analysis scripts in linux/check/glass.
+
+From the user's session run-1796061706 (19:01, city): frame lines median 55
+ms, p90 95, max 1,407 ms. Dropped draws (panel DROP 120-1,200) are all stages
+of the ray-tracing structure builder (off): not the planes. Texture queue:
+~9,000-10,000 slots, 44-997 due (oldest up to 177 frames since written),
+**2,900-6,500 "waiting for their memory"** (looked at, memory not mapped,
+never uploaded) at every line.
+
+Drive tooling (new): `linux/drive.sh <label> [minutes]`: user's own save,
+catch-stalls beside it, panel on, **F8 = capture key** (VICTORY_CAPTURE_KEY,
+capture.rs key_poll: screenshot + ops listing of the next 2 frames into
+logs/<label>, log line "the capture key was pressed"), game closed N minutes
+after the world loads.
+
 ## 00000000000000000. GLASS FLARES FOUND (2026-11-30, evening 2): probe light, not the shader
 
 New tool: `linux/check/glass/flags.py <at> <exec sN|-> <mask> <ch0> <ch1> <ch2> <ch3>`

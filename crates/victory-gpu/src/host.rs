@@ -10222,6 +10222,8 @@ impl Host {
                 p.panel.frame(p.meter.line_due());
             }
             let presented = p.meter.record_present(p.hwnd, status);
+            #[cfg(feature = "diagnostics")]
+            crate::capture::key_poll(crate::queue::presented());
             showing.end();
             if !presented { return None; }
             #[cfg(feature = "diagnostics")]

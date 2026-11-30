@@ -47,7 +47,62 @@ pub(crate) fn listed(n: u64) -> bool {
     });
     let first = WORLD.load(std::sync::atomic::Ordering::Relaxed);
     let after = n.wrapping_sub(first);
-    named || first != u64::MAX && ([2, 6, 30, 80].contains(&after) || also.contains(&after)) || bake_frame(n)
+    let key = KEY_AT.load(std::sync::atomic::Ordering::Relaxed);
+    named
+        || first != u64::MAX && ([2, 6, 30, 80].contains(&after) || also.contains(&after))
+        || bake_frame(n)
+        || (key..key.saturating_add(KEY_FRAMES)).contains(&n)
+}
+
+/// First frame of the capture the key asked for ([`key_poll`]): none yet.
+static KEY_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+/// Frames one press captures.
+const KEY_FRAMES: u64 = 2;
+
+/// `VICTORY_CAPTURE_KEY=<virtual key code>` (decimal or 0x hex; 0x77 = F8)
+/// with a capture folder: a press, with the game's window in front, lists
+/// the next frames that start recording ([`KEY_FRAMES`] of them), so a
+/// player who sees a glitch keeps that frame (screenshot, every op), and the
+/// log says so. Called once a present, `presented` = frames presented.
+pub(crate) fn key_poll(presented: u64) {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    static KEY: std::sync::OnceLock<Option<i32>> = std::sync::OnceLock::new();
+    let Some(key) = *KEY.get_or_init(|| {
+        let v = std::env::var("VICTORY_CAPTURE_KEY").ok()?;
+        let v = v.trim();
+        let code = match v.strip_prefix("0x") {
+            Some(h) => i32::from_str_radix(h, 16).ok()?,
+            None => v.parse().ok()?,
+        };
+        folder().is_some().then_some(code)
+    }) else {
+        return;
+    };
+    static DOWN: AtomicBool = AtomicBool::new(false);
+    // SAFETY: plain queries.
+    let down = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(key) } < 0;
+    if DOWN.swap(down, Relaxed) || !down {
+        return;
+    }
+    let mut process = 0;
+    // SAFETY: plain queries; room for the answer.
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(
+            windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow(),
+            &mut process,
+        )
+    };
+    if process != std::process::id() {
+        return;
+    }
+    // Frames already recording are part-listed: from the second after on.
+    let at = presented + 3;
+    let was = KEY_AT.load(Relaxed);
+    if was != u64::MAX && at < was.saturating_add(KEY_FRAMES) + 30 {
+        return; // one capture at a time, and not more often than every 30 frames
+    }
+    KEY_AT.store(at, Relaxed);
+    tracing::warn!(from = at, frames = KEY_FRAMES, "the capture key was pressed: these frames are captured");
 }
 
 /// `VICTORY_DUMP_BAKES=1`: the first 8 frames with a draw of the title's
