@@ -5,6 +5,39 @@ to build, run and measure it, everything found so far (with numbers), the
 traps, and the plan. Keep it current: when something is found, measured or
 decided, update the relevant section here **and** the README, then commit.
 
+## 00000000000000000. GLASS FLARES FOUND (2026-11-30, evening 2): probe light, not the shader
+
+New tool: `linux/check/glass/flags.py <at> <exec sN|-> <mask> <ch0> <ch1> <ch2> <ch3>`
+writes a tail AT the tap point (the rest of the program is dead) that checks up to
+11 registers per channel and packs one bit each into MRT0: class mask (`207`
+NaN/inf, `3:` NaN, `204:` inf), `H30000:` value > 30000, `=vN` raw, `=u:sN`
+int as float. `live.py <at>` lists registers read later; `flagdec.py <dir>
+<frame> ${=R}` decodes (**zsh: `${=R}`, plain `$R` does not split**).
+Patches + register lists: patches/flag[A-E].*. Tap with exec `-` after an exec
+restore (a tap with s62 reads lanes outside the probe block: garbage).
+
+Results (intro, glass b375):
+- The visible flare is the green bottle on the table (base3 frame 1540: a
+  quarter-screen green bloom star), huge finite values, not NaN.
+- Tap E (0x6dd0, > 30000): v49/v47/v46 = the irradiance-probe colour
+  (0x5858-0x5f54): SH records (half floats, 56 B each, buffer 0x1BB4E0000,
+  229,376 B, table s0+224) evaluated for the normal, x s30, accumulated as
+  sqrt, normalised and squared. Records are written by
+  `CS_Primary_PrefilterAndIntegrateIrradianceSH` (5ed77e9e8f084dea) and
+  `CS_Primary_ShadeCopy` (4a1a6cda9de2974b) from the 2304x576 R9G9B9E5 probe
+  radiance (slots 819/889 really are R9G9B9E5 placed views, format 67, checked
+  with VICTORY_WATCH_SLOTS). So the glass shader is right; the "Primary"
+  probe light it reads is far too bright: its rays all miss without built
+  structures (rays_miss), so indoor probes see the daylight sky.
+- NaN: rare (tap A: 17 px with the light-probe green sum v61/v4 inf/NaN, 73 px
+  v49; taps C/E: none). Second, smaller issue.
+**Next:** confirm with ray tracing built (`VICTORY_BVH_BUILDER=1`) that the
+bottle stops flaring (run shotbvh with VICTORY_CAPTURE_FRAMES 1400..1900 step
+20 next to a default run; the first attempt was stopped by Claude Code for low
+memory before the intro). If confirmed, the fix is in the Primary probes'
+rays (a working structure builder, or an honest stand-in for indoor probe
+visibility), not in b375.
+
 ## 0000000000000000. RESUME HERE (2026-11-30 night): how to continue
 
 **User's instruction for this work: "Start with it all": work through the
