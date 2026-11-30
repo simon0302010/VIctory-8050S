@@ -1442,6 +1442,26 @@ extern "system" fn clear_rtv(
                 )
             });
         }
+        // `VICTORY_CLEAR_UINT_BITS=1` (test): an integer target is cleared
+        // with each float's bits (+inf as 0x7f800000), where the host
+        // converts the value (+inf saturating to 0xffffffff). Only bits a
+        // float holds as a whole number exactly are passed so (the host's
+        // conversion then gives them back); others as before.
+        static UINT_BITS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let uint_bits = *UINT_BITS.get_or_init(|| std::env::var_os("VICTORY_CLEAR_UINT_BITS").is_some_and(|v| v == "1"));
+        let bits_color;
+        // SAFETY: a live texture.
+        let format = record.desc().map(|d| d.Format.0 as u32).filter(|&f| f != 0).unwrap_or_else(|| unsafe { texture.GetDesc() }.Format.0 as u32);
+        let color = if uint_bits && crate::resource::is_uint_format(format) {
+            bits_color = color.map(|c| {
+                let b = c.to_bits();
+                let f = b as f32;
+                if f as u32 == b { f } else { c }
+            });
+            &bits_color
+        } else {
+            color
+        };
         const RENDER_TARGET: u32 = 0x4;
         let rtv = host.rtv(Some(texture), record.desc().as_ref());
         // SAFETY: an open list, a fresh view of a live texture.

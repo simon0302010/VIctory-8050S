@@ -82,6 +82,21 @@ Found, not fixed (details for the next session):
   VS_TiledLighting passes) is cleared with float +inf. vkd3d-proton converts
   as PC D3D12 (saturate: 0xFFFFFFFF); if the console keeps the float's bits
   (0x7F800000) the readers see something else. Untested.
+  Tested (switch `VICTORY_CLEAR_UINT_BITS=1`, off): integer targets cleared
+  with each float's bits. 5+5 intro runs (cu0*/cu1* in logs): no visible
+  difference in the diner's lighting. One default run (cu0, the first after
+  a build) had a blocky camo-like pattern on her hoodie at frames 1490-1580
+  (looks like another material's texture: a wrong bindless texture), none of
+  the other nine. Not tied to the switch; the wrong-texture case is worth a
+  look (heap audit on such a frame).
+- **Phone, later**: the screen's lit pixel comes from a forward emissive draw
+  (PS_Textured_Eight a5d8f39892a63276, mesh f2f6c9ab8aea0f06, op ~7880 in
+  ph9) writing a flat dark navy (the video's background colour), no logo or
+  text: as if it samples one texel (UV transform zero/stale in its material
+  constants at Cbv s2+0, 512 B?) or a level that is one colour. Its textures
+  come by index (`Srv s3+0: Descriptor` root + material constants), so the
+  listing can't show which. The G-buffer there is written by
+  PS_DeferredTextured (op 317/2924) with a dark albedo.
 - **Ray tracing on (user's shots-city5)**: big black blotches on walls, bed,
   the character. Lighting bugs (sky light/reflections indoors, lights through
   walls and door slits: CS_TraceShadowRays' rays all miss) need working RT;

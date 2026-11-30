@@ -2823,6 +2823,11 @@ pub(crate) fn title_address(this: This) -> u64 {
     resource(this).data() as u64
 }
 
+/// Whether DXGI format `f` is an unsigned-integer one.
+pub(crate) fn is_uint_format(f: u32) -> bool {
+    matches!(f, 3 | 7 | 12 | 17 | 25 | 30 | 36 | 42 | 50 | 57 | 62)
+}
+
 /// A buffer's host memory and size; `None` for textures.
 pub(crate) fn buffer_bytes(this: This) -> Option<(*mut u8, u64)> {
     if this.is_null() {
