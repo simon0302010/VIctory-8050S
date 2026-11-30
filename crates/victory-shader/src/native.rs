@@ -744,10 +744,40 @@ fn programs(fssm: &[u8]) -> Result<Vec<NativeProgram>, ShaderError> {
             layout,
             used,
             io,
-            code: code.to_vec(),
+            code: patch_code(stage, code),
         });
     }
     Ok(out)
+}
+
+thread_local! {
+    /// [`with_code_patch`]'s words, for this thread's translation only.
+    static CODE_PATCH: std::cell::RefCell<Vec<(usize, u32)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A diagnostic: runs `f` (a translation) with the pixel program's code
+/// changed: each `(byte offset, word)` written over the code as stored,
+/// before the export patches. `VICTORY_CODE_PATCH` in the GPU crate uses it
+/// to make one shader stop at an instruction and export registers.
+pub fn with_code_patch<R>(words: Vec<(usize, u32)>, f: impl FnOnce() -> R) -> R {
+    CODE_PATCH.with(|p| *p.borrow_mut() = words);
+    let out = f();
+    CODE_PATCH.with(|p| p.borrow_mut().clear());
+    out
+}
+
+fn patch_code(stage: HwStage, code: &[u8]) -> Vec<u8> {
+    let mut code = code.to_vec();
+    if stage == HwStage::Ps {
+        CODE_PATCH.with(|p| {
+            for &(at, word) in p.borrow().iter() {
+                if let Some(slot) = code.get_mut(at..at + 4) {
+                    slot.copy_from_slice(&word.to_le_bytes());
+                }
+            }
+        });
+    }
+    code
 }
 
 /// The entries of `size` bytes from `at`, with their count at `count_at`.

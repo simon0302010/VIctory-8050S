@@ -2986,7 +2986,7 @@ impl State {
         #[cfg(feature = "diagnostics")]
         dispatch_barrier(list);
         #[cfg(feature = "diagnostics")]
-        crate::capture::trace_after(list);
+        crate::capture::trace_after(list, None);
         self.buffers_written();
         DISPATCHED.fetch_add(1, Ordering::Relaxed);
         if let Some(role) = p.stages.first().and_then(|s| s.shader.ambient)
@@ -3423,6 +3423,10 @@ impl State {
                     // undefined there.)
                     if x > 65_535 {
                         once!(x, "a mesh dispatch of more groups than the host takes: cut");
+                    }
+                    #[cfg(feature = "diagnostics")]
+                    if crate::capture::trace_only().is_some() {
+                        crate::capture::trace_after(list, crate::pipeline::host_pipeline(self.pipeline as This));
                     }
                     // SAFETY: an open list with everything set.
                     unsafe { l6.DispatchMesh(x.min(65_535), 1, 1) };
@@ -3942,6 +3946,10 @@ impl State {
             };
             #[cfg(feature = "diagnostics")]
             list.note_op(|| self.op_text(format!("draw {count}x{instances}"), false));
+            #[cfg(feature = "diagnostics")]
+            if crate::capture::trace_only().is_some() {
+                crate::capture::trace_after(list, crate::pipeline::host_pipeline(self.pipeline as This));
+            }
             // SAFETY: an open list with everything set.
             unsafe {
                 list.list
@@ -4047,6 +4055,10 @@ impl State {
         if ran {
             #[cfg(feature = "diagnostics")]
             list.note_op(|| self.op_text(format!("indexed {indices}x{instances}"), false));
+            #[cfg(feature = "diagnostics")]
+            if crate::capture::trace_only().is_some() {
+                crate::capture::trace_after(list, crate::pipeline::host_pipeline(self.pipeline as This));
+            }
             // SAFETY: an open list with everything set.
             unsafe {
                 list.list
@@ -4077,7 +4089,7 @@ impl State {
     /// if its shaders can store to buffers).
     fn drew(&mut self, list: &HostList, p: Option<&HostPipeline>) {
         #[cfg(feature = "diagnostics")]
-        crate::capture::trace_after(list);
+        crate::capture::trace_after(list, p);
         if p.is_none_or(|p| p.stages.iter().any(|stage| stage.translated().stores)) {
             self.batch = None;
         }
@@ -4358,7 +4370,7 @@ impl State {
         }
         if kind == DISPATCH {
             #[cfg(feature = "diagnostics")]
-            crate::capture::trace_after(list);
+            crate::capture::trace_after(list, None);
             self.buffers_written();
             // (The reflection resolves are dispatched this way.)
             if let Some(role) = p.stages.first().and_then(|s| s.shader.ambient)

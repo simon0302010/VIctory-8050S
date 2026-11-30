@@ -1126,6 +1126,15 @@ pub(crate) fn trace_before(list: &crate::host::HostList, resource: crate::object
 #[cfg(feature = "diagnostics")]
 static AFTER_LISTS: std::sync::Mutex<(u64, Vec<(usize, usize)>)> = std::sync::Mutex::new((0, Vec::new()));
 
+/// `VICTORY_TRACE_ONLY=<shader hash>` (with `VICTORY_TRACE_AFTER`): snapshots
+/// only around the draws of pipelines with that shader, before and after
+/// each ([`trace_after`] at both).
+#[cfg(feature = "diagnostics")]
+pub(crate) fn trace_only() -> Option<&'static str> {
+    static ONLY: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    ONLY.get_or_init(|| std::env::var("VICTORY_TRACE_ONLY").ok().filter(|v| !v.is_empty())).as_deref()
+}
+
 /// `VICTORY_TRACE_AFTER=1`: the whole-texture snapshots are taken after
 /// every draw and dispatch (of the textures of the traced size seen this
 /// frame), not before the ones that bind them.
@@ -1253,9 +1262,14 @@ fn box_seen(resource: crate::object::This, frame: u64) {
 
 /// After a draw or dispatch: the boxes of the traced textures ([`trace_box`]).
 #[cfg(feature = "diagnostics")]
-pub(crate) fn trace_after(list: &crate::host::HostList) {
+pub(crate) fn trace_after(list: &crate::host::HostList, p: Option<&crate::pipeline::host::HostPipeline>) {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
     static SEQ: AtomicU64 = AtomicU64::new(0);
+    if let Some(only) = trace_only()
+        && !p.is_some_and(|p| p.name.contains(only))
+    {
+        return;
+    }
     let frame = crate::queue::presented() + 1;
     if after_mode() && trace_box().is_none() {
         if !listed(frame) {
@@ -1274,6 +1288,11 @@ pub(crate) fn trace_after(list: &crate::host::HostList) {
                 // SAFETY: a live resource.
                 let d = unsafe { copy.texture.GetDesc() };
                 snapshot(list, resource as crate::object::This, frame, &copy.texture, [d.Width, u64::from(d.Height)]);
+                // (Before a draw (`VICTORY_TRACE_ONLY`) the draw writes it
+                // next: back to a target, not left a copy's source.)
+                if trace_only().is_some() && d.Flags.contains(D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) {
+                    crate::list::ensure_state(list, resource as crate::object::This, D3D12_RESOURCE_STATE_RENDER_TARGET.0 as u32);
+                }
             }
         }
         return;

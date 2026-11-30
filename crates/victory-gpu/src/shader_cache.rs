@@ -178,10 +178,39 @@ pub fn precompile(container: &[u8]) -> Result<bool, String> {
 /// there is one.
 pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
     let translate = |c: &[u8]| victory_shader::emit::translate(c).map_err(|e| e.to_string());
+    if let Some(words) = code_patch(container) {
+        // Not cached: the entry is keyed by the container as the title gave it.
+        tracing::warn!(words = words.len(), "VICTORY_CODE_PATCH: a shader translated with its code changed");
+        return victory_shader::native::with_code_patch(words, || translate(container));
+    }
     match CACHE.get() {
         Some(cache) => cached(cache, &build(), container, translate, refresh_in_runs()),
         None => translate(container),
     }
+}
+
+/// `VICTORY_CODE_PATCH=<hash>:<offset>=<word>[,<word>...][/<offset>=...]`
+/// (diagnostics; offsets and words in hex, byte offsets into the pixel
+/// program's code as `shader-info --disasm` prints them): the words written
+/// over that shader's code before it is translated.
+fn code_patch(container: &[u8]) -> Option<Vec<(usize, u32)>> {
+    static PATCH: std::sync::OnceLock<Option<(String, Vec<(usize, u32)>)>> = std::sync::OnceLock::new();
+    let (hash, words) = PATCH
+        .get_or_init(|| {
+            let value = std::env::var("VICTORY_CODE_PATCH").ok()?;
+            let (hash, rest) = value.split_once(':')?;
+            let mut words = Vec::new();
+            for part in rest.split('/').filter(|p| !p.is_empty()) {
+                let (at, list) = part.split_once('=')?;
+                let at = usize::from_str_radix(at.trim_start_matches("0x"), 16).ok()?;
+                for (i, w) in list.split(',').enumerate() {
+                    words.push((at + 4 * i, u32::from_str_radix(w.trim_start_matches("0x"), 16).ok()?));
+                }
+            }
+            Some((hash.to_ascii_lowercase(), words))
+        })
+        .as_ref()?;
+    blake3::hash(container).to_hex().starts_with(hash.as_str()).then(|| words.clone())
 }
 
 /// The cache entry's converter: the build and the container in, the

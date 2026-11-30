@@ -688,6 +688,7 @@ impl HostPipeline {
             };
             tracing::info!(?shaders, "host mesh pipeline");
             crate::host::name(&pso, || format!("{shaders:?}"));
+            let b = &g.blend.RenderTarget[0];
             return Some(HostPipeline {
                 compute: false,
                 mesh: true,
@@ -698,7 +699,18 @@ impl HostPipeline {
                 slots: 0,
                 inputs: Vec::new(),
                 rects: false,
-                state: String::new(),
+                // (For the frame listing: target 0's blending.)
+                state: format!(
+                    "blend {} src {} dst {} op {} alpha src {} dst {} op {} mask {:#x}",
+                    b.BlendEnable.as_bool(),
+                    b.SrcBlend.0,
+                    b.DestBlend.0,
+                    b.BlendOp.0,
+                    b.SrcBlendAlpha.0,
+                    b.DestBlendAlpha.0,
+                    b.BlendOpAlpha.0,
+                    b.RenderTargetWriteMask
+                ),
             });
         }
 

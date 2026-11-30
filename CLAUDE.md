@@ -5,6 +5,53 @@ to build, run and measure it, everything found so far (with numbers), the
 traps, and the plan. Keep it current: when something is found, measured or
 decided, update the relevant section here **and** the README, then commit.
 
+## 000000000000. GLASS "DISCO" HUNT (2026-11-30 day): where the NaN comes from
+
+User: all disco objects are glass (the "plasma globe" is an unlit glass
+sphere on a red stand by the diner door); must be fixed for all glass.
+Pixel shader b37565055f2f7d3b (PS_Textured_Eight_e0305669, ~59 draws a
+frame: the forward glass/transmission pass) with mesh ba8d52f4/8678d3f4,
+target the lit scene (f10) with DUAL-SOURCE blending (src 1, dst SRC1_COLOR;
+alpha dst SRC1_ALPHA): out = MRT0 + dst*MRT1.
+Tools (diagnostics; see shader_cache.rs / capture.rs):
+- `VICTORY_CODE_PATCH=<hash>:<off>=<w>,<w>.../<off>=...` writes words over
+  that pixel program's code before translation (not cached). Job-tmp
+  `tap.py <at> r g b a` makes a patch: jump at <at> to a tail at 0x7514 that
+  moves 4 registers into MRT0 (v11,v10,v9,v8) and ZEROES MRT1 (v0,v31,v18,
+  v17; without that the dual-source blend adds garbage); pads 8-byte
+  instructions with s_nop. In-place patches (v_add vD, vX, vD instead of an
+  accumulating v_fmac) sum a per-light value over the whole light loop.
+- `VICTORY_TRACE_ONLY=<hash>` (+ TRACE_AFTER, TARGET 1280x720, FORMAT 10):
+  whole-texture snapshots only before/after that shader's draws (target put
+  back to render-target state). Job-tmp `tr2.py <dir> <frame>` lists each
+  draw's changed pixels/bbox/NaN; `ch.py <dir> <frame> <op>` per channel.
+  The sphere is ~770 px, bbox ~50x40 near screen centre in frames
+  1500-1540 (shifts by run); capture 7 frames 1480..1600; ~1.7 GB of raw
+  snapshots per frame: delete after analysis (disk filled once).
+- Mesh pipelines now print their blend state in the ops listing.
+Findings (baseline: ~100-350 NaN + ~100 pixels >= 65504 of ~770 at the
+sphere):
+- Final mix (0x7514+) and the 3D fog-volume samples are fine (tap A).
+- NaN/huge already in the lighting sums v19-21 (tap B), in the colour sums
+  at 0x7218 (tap F), in the light-loop outputs (spec v36/37/39, diffuse
+  v49 inf) right after the loops (tap G). The probe loop (0x67c0) and the
+  2x2 quad averaging after it are NOT it (adds 0 at the sphere).
+- Inside the main light loop (0x29b8-0x532c): per light, the geometric
+  factor v95 and the light colour v98/v94 carry NaN/huge (taps H, I).
+- Not it: FORCE_NOCONTRACT_MATH quirk (no change), zeroing v95 of the rect
+  (0x49c0), point (0x3e20), second shape (0x41dc) or common spot path
+  (0x38bc) branches (NaN stays): so the NaN also enters through the light
+  colour. v_fma_mix clamp/inline constants, VOP3P decode, FMad (fused in
+  dxil-spirv) checked: right.
+- NEXT (was running when stopped for low memory, a stray game from a
+  shell-`&` launch was the hog): patch 0x5058 = movs skipping the two
+  per-light texture factors (image_sample_l at 0x4d14/0x4d20, light
+  cookie/profile textures picked by index s87/s88 from the light record):
+  `b37565055f2f7d3b:5058=7ec40365,7ec2035d,7ebc035c,7eca0365,7eba035d,7eb8035c`.
+  If the NaN goes, those indexed textures are stale/wrong (heap slots), a
+  port bug, not shader math. Never launch runs with `&` from a foreground
+  call (it survives and eats memory).
+
 ## 00000000000. RESUME HERE (2026-11-30, after the night session)
 
 Task: keep fixing the picture bugs for real (stand-ins only as such, and
