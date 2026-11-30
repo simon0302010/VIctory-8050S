@@ -9,6 +9,12 @@
 # Usage: linux/drive.sh <label> [minutes]
 set -u
 label=${1:-drive}; minutes=${2:-10}
+# DRIVE_ALERT=<seconds>: a loud alarm first, the game that many seconds later
+# (the user comes to the PC meanwhile).
+if [ -n "${DRIVE_ALERT:-}" ]; then
+    for _ in 1 2 3; do pw-play --volume 1.0 /usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga 2>/dev/null; done
+    sleep "$DRIVE_ALERT"
+fi
 logs=~/.local/share/victory-sandbox/runtime/logs
 mkdir -p "$logs/$label"
 old=$(cat "$logs/latest.txt" 2>/dev/null)
