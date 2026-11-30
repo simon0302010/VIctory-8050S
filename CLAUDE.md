@@ -25,12 +25,10 @@ black flickers on her glass, "everything else that looks off".
   green specks, its pattern changing every frame, at times a magenta-white
   flare off its left side; ceiling lights top right a blown-out warm strip
   with a red fringe, a blue sliver next to it. Same lamp as the NaN-alpha
-  pixels from b37565055f2f7d3b. **Console reference (user's screenshot, same
-  diner, reverse angle):** the ceiling lights are crisp fluorescent panels,
-  4 tube stripes each, sharp edges, only a faint glow; ours are a smeared
-  blown-out strip with a red fringe, so the ceiling lights are wrong too
-  (excess bloom/huge values, or history smearing), not only the globe. The
-  wall TV shows a picture on the console.
+  pixels from b37565055f2f7d3b. The ceiling lights are fine (user, comparing
+  with a console screenshot of the diner: crisp 4-tube panels in both); the
+  smeared strip at 1:07 is just them out of focus/at an angle. The plasma
+  globe is the bug.
 - (Earlier report, superseded:) disco lights got better (no more screen-wide flares), but light sources
   and other reflective objects now show **a bunch of tiny coloured pixels
   inside them** ("still looks incredibly off"). Likely the same root as the
