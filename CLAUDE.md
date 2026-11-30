@@ -48,6 +48,27 @@ the wait is before the memory counts as there. Next: is it really unmapped
 that long, or does the check miss mappings (GPU page-copy aliases, levels
 never streamed)?
 
+**User drive 2 (run-1796063752, logs/drive2, 2026-11-30 19:36-19:46 local =
+18:36-18:46 UTC in the log), highway, sound on:**
+- Black flicker = **road asphalt goes black in whole mesh sections** (sharp
+  edge across the road), for at least 2 frames in a row, many times a second
+  in the city (user); lane-marking decals on it stay sunlit, so it is the
+  asphalt's colour (albedo) reading 0: a null/zero texture, not lighting.
+  F8 shots 11030/11079/11183/11258 black, 10983/11150/11225/11292 fine.
+- Memory: 6.4 GB swapped OUT during the 10 min (1.64M pages), bursts of
+  120-300 MB per 2 s; MemAvailable ~4 GB the whole time; game RSS 7-10 GB
+  (+1.8 GB swapped) and the card's memory (GTT) lives in the same 30 GB.
+- Stalls (12 dumps, 0.8-4.8 s): NOT reclaim on our threads. In the 4.8 s one
+  (18:44:10.7-15.5 UTC, the log silent) the machine is idle; only title-main
+  runs, spinning at title+0x4fb0c03 = its MONITORX fence poll (title base
+  0x6fffed270000): **it waits for a fence of ours; our threads sleep**. So the
+  card (a very long job or a GPU-side wait for a memory value) or a missing
+  signal. No amdgpu error in dmesg. Next: log flights that take > 500 ms on
+  the card (lists, shaders, waits in them) to see what the card did.
+- Frame lines in drive 2: preparing 55.7 ms/frame on the submitting thread in
+  busy stretches (copies 14.6 ms 60 MB, textures 5.9 ms), title GPU time 55-82
+  ms/frame by its timestamps.
+
 Drive tooling (new): `linux/drive.sh <label> [minutes]`: user's own save,
 catch-stalls beside it, panel on, **F8 = capture key** (VICTORY_CAPTURE_KEY,
 capture.rs key_poll: screenshot + ops listing of the next 2 frames into
