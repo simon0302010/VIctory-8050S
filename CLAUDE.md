@@ -14,7 +14,13 @@ planes; disco lights; interiors wrongly lit; intro: phone screen blank,
 black flickers on her glass, "everything else that looks off".
 
 **User feedback after the night (2026-11-30):**
-- Disco lights got better (no more screen-wide flares), but light sources
+- **Correction (user, later 2026-11-30): disco lights are still pretty bad,
+  and sometimes not just coloured pixels but huge bloom blobs** (so the
+  flares are NOT gone; the NaN/65,504 pixels from the forward pass still
+  reach bloom at times). A full-screen recording of a 3-min intro run is in
+  runtime/logs/screenrec-20261130-0751.mp4 (run-1796021498.log; grim+x264,
+  ~25 fps) to find such moments.
+- (Earlier report, superseded:) disco lights got better (no more screen-wide flares), but light sources
   and other reflective objects now show **a bunch of tiny coloured pixels
   inside them** ("still looks incredibly off"). Likely the same root as the
   NaN / 65,504 pixels the forward pass writes at lamps (see below): bloom no
