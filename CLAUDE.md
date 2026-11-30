@@ -59,6 +59,22 @@ is in there; f8dump's frame pairs (maps + mask, raw) are not analysed yet
 shader crate), its ray/shadow-named commits are about host copies, not the
 structure builder.
 
+**4. Night black flicker: all-zero shadow maps (C, from f8dump, no run).**
+Local lights' maps are D16, cleared to 65535 (far). In every dumped night
+frame 20-40% of them are ALL ZERO (3/16, 6/24, 4/10) = "everything in
+shadow"; 0xc506ef7d0 is zero and untouched in 1418 and drawn (661 draws) in
+1419. A new host texture is zeros; whether lights sample such a map before
+its first draw is not proven (bindless reads are not in the listing). Change
+(UNTESTED in game, type-checked): a depth texture's first use in a list
+clears it to 1.0 (resource.rs FRESH_DEPTH, list.rs ensure_state; log "a
+depth texture's first use"; `VICTORY_DEPTH_FIRST_CLEAR=0` = before). Verify
+unattended: bench-city BENCH_DRIVE=80-200:W as run cityblack, A/B the switch.
+Depth clears are not in the ops listing (only CLEAR RTV): add if needed.
+A in code: NOT changed. The pool's rule (free empty blocks under 8 GB
+available, pool.rs ram_to_spare) was itself a measured anti-swap change;
+test `VICTORY_SPARE_RAM_GB=3` on a drive with the new allocstall counters
+before touching it. The user applied tune-memory.sh (2026-11-30 night).
+
 Plan proposed to the user (awaiting their choice): A memory/freezes (above),
 B ray tracing made to work: offline validator of dumped structures (node
 layout as RADV's radv_bvh.h; boxes contain children, no NaN, brute-force rays

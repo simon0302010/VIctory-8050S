@@ -873,6 +873,35 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
 #[cfg(windows)]
 pub(crate) fn ensure_state(list: &crate::host::HostList, resource: This, state: u32) {
     use windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATES as State;
+    // A depth texture's first use: cleared to the far plane (a new host
+    // texture is zeros, "all in shadow" for a shadow map).
+    if crate::resource::fresh_depth_take(resource)
+        && let (Some(texture), Some(host)) = (crate::resource::host_resource(resource), crate::host::host())
+    {
+        const DEPTH_WRITE: u32 = 0x10;
+        if let Some((t, before)) = list.transition(resource, DEPTH_WRITE) {
+            let to = crate::host::legal_state(t, DEPTH_WRITE);
+            let barrier = crate::host::transition(t, State(before as i32), State(to as i32));
+            // SAFETY: an open list and a live texture.
+            unsafe { list.list.barriers(&[barrier]) };
+        }
+        let dsv = host.dsv(texture, None);
+        // SAFETY: an open list, a fresh view of a live texture in the depth-write state.
+        unsafe {
+            list.list.ClearDepthStencilView(
+                dsv,
+                windows::Win32::Graphics::Direct3D12::D3D12_CLEAR_FLAG_DEPTH,
+                1.0,
+                0,
+                None,
+            )
+        };
+        static SAID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = SAID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        if n.is_power_of_two() {
+            tracing::info!(n, "a depth texture's first use: cleared to the far plane (VICTORY_DEPTH_FIRST_CLEAR)");
+        }
+    }
     if let Some((texture, before)) = list.transition(resource, state) {
         let state = crate::host::legal_state(texture, state);
         let barrier = crate::host::transition(texture, State(before as i32), State(state as i32));

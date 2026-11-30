@@ -1756,6 +1756,9 @@ fn hosted(this: This, make: bool) -> Option<Made> {
             r.host.refused.store(true, Relaxed);
             return None;
         };
+        if r.desc.flags & 0x2 != 0 {
+            fresh_depth_note(this);
+        }
         let twin = twin_texture(&r.desc, &texture);
         // One line per depth texture with unordered access: its address is
         // the one target dumps and the captured frame's list of commands
@@ -2724,6 +2727,55 @@ fn host_texture_as(
         });
     }
     texture
+}
+
+/// Title depth textures whose host copy no list has used yet. A new host
+/// texture is all zeros: as a shadow map that reads "everything is in
+/// shadow" (the title clears to 1), and in dumps of night frames 20-40% of
+/// the local lights' maps were all zero, one of them drawn for the first time
+/// a frame later (f8dump 1418/1419). The first list to use such a texture
+/// clears it to the far plane (`crate::list::ensure_state`).
+/// `VICTORY_DEPTH_FIRST_CLEAR=0`: as before.
+#[cfg(windows)]
+static FRESH_DEPTH: std::sync::RwLock<Vec<usize>> = std::sync::RwLock::new(Vec::new());
+#[cfg(windows)]
+static FRESH_DEPTH_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(windows)]
+fn fresh_depth_note(this: This) {
+    static ON: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var("VICTORY_DEPTH_FIRST_CLEAR").map_or(true, |v| v != "0"));
+    if !*ON {
+        return;
+    }
+    let mut fresh = FRESH_DEPTH.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+    // Textures made and never used: the list stays short.
+    if fresh.len() >= 4096 {
+        fresh.remove(0);
+    }
+    fresh.push(this as usize);
+    FRESH_DEPTH_COUNT.store(fresh.len(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether `this` is a depth texture no list has used yet; it no longer is
+/// one after the call.
+#[cfg(windows)]
+pub(crate) fn fresh_depth_take(this: This) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    if FRESH_DEPTH_COUNT.load(Relaxed) == 0 {
+        return false;
+    }
+    let key = this as usize;
+    if !FRESH_DEPTH.read().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&key) {
+        return false;
+    }
+    let mut fresh = FRESH_DEPTH.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(at) = fresh.iter().position(|&k| k == key) else {
+        return false;
+    };
+    fresh.swap_remove(at);
+    FRESH_DEPTH_COUNT.store(fresh.len(), Relaxed);
+    true
 }
 
 /// The host copy of title texture `this` if it is made and was made
