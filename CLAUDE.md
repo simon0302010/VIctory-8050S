@@ -87,6 +87,23 @@ light missing there). Not textures: a screen-space lighting/shadow step
 depth). Probably also the black road sections / house walls of the drives.
 Run citytrace: per-draw lit-image snapshots on frames 2300..3300 step 125.
 
+**Black flicker hunt (2026-11-30 night), ruled out with the user watching the
+bench walk:** texture slots (VICTORY_MISSING_COLOR=1: new switch, blanked
+slots magenta, waiting yellow, placeholder cyan; the flicker stayed BLACK),
+integer clear bits (VICTORY_CLEAR_UINT_BITS=1), skipping bent cones
+(117143a2/3811b073), the shadow-mask denoiser (0ea6fac3: much noisier, so
+the mask feeds it), CS_TraceShadowRays_Checkerboard (559d9f01; *_Mixed
+0873f80d never runs), the upscaler (FSR4 too), NaN in the lit image (1 px).
+**User's 2-min recording (logs/rec2min/jpg, every frame, numbered):
+daytime: NO shadows beyond ~5 m from the player (trees, poles, houses cast
+none; only the player's), and frame 1880 shows a near-black branch-shaped
+patch mid-road for one frame.** So the far sun cascades are empty and
+sometimes hold garbage for a frame; night: street lights' shadow maps the
+same way. Next: dump the cascade shadow maps of daytime frames (run
+dayshadow, copy of the user's save in runtime/state-bench-day) and find why
+the far cascades get no casters (culling CS_BatchCull* / indirect counts /
+the cascade draws MS_VS_CascadeShadows_*).
+
 Drive tooling (new): `linux/drive.sh <label> [minutes]`: user's own save,
 catch-stalls beside it, panel on, **F8 = capture key** (VICTORY_CAPTURE_KEY,
 capture.rs key_poll: screenshot + ops listing of the next 2 frames into

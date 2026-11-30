@@ -483,10 +483,32 @@ fn watch_dim(index: u32, view: &View, for_draw: bool, shown: u64, key: u64) {
     }
 }
 
-/// A 1x1 gray texture, in the place of one that is not there yet.
-fn neutral() -> Option<&'static ID3D12Resource> {
-    static TEXTURE: std::sync::OnceLock<Option<ID3D12Resource>> = std::sync::OnceLock::new();
-    TEXTURE
+/// `VICTORY_MISSING_COLOR=1` (diagnostics for black textures): slots that
+/// would read nothing show a colour instead of black: magenta for a slot made
+/// null (blanked, or its view could not be made), yellow for a slot waiting
+/// for its texture's memory, cyan for the stand-in shown while a new
+/// texture's upload runs ([`neutral`]). 2D textures and arrays only.
+pub(crate) fn missing_colors() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_MISSING_COLOR").is_some_and(|v| v == "1"))
+}
+
+/// Colours of [`colored`], as R, G, B, A bytes in a little-endian word.
+const GRAY: u32 = 0x8080_8080;
+const CYAN: u32 = 0xFFFF_FF00;
+const MAGENTA: u32 = 0xFFFF_00FF;
+const YELLOW: u32 = 0xFF00_FFFF;
+
+/// A 1x1 RGBA8 texture of colour `rgba` (one of the constants above).
+fn colored(rgba: u32) -> Option<&'static ID3D12Resource> {
+    static TEXTURES: [std::sync::OnceLock<Option<ID3D12Resource>>; 4] = [const { std::sync::OnceLock::new() }; 4];
+    let slot = match rgba {
+        CYAN => 1,
+        MAGENTA => 2,
+        YELLOW => 3,
+        _ => 0,
+    };
+    TEXTURES[slot]
         .get_or_init(|| {
             let host = host()?;
             let device = &host.device;
@@ -495,6 +517,7 @@ fn neutral() -> Option<&'static ID3D12Resource> {
             // waited for before what it names goes.
             unsafe {
                 std::ptr::write_bytes(data, 0x80, 256);
+                data.cast::<u32>().write_unaligned(rgba);
                 let mut made: Option<ID3D12Resource> = None;
                 device
                     .CreateCommittedResource(
@@ -558,6 +581,12 @@ fn neutral() -> Option<&'static ID3D12Resource> {
 /// Makes the descriptor of [`neutral`] for a slot of `view` at `at`, if the
 /// view is a 2D texture's or an array's; else a null one of its kind.
 fn neutral_for(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<ID3D12Resource> {
+    colored_for(view, at, if missing_colors() { CYAN } else { GRAY }, true)
+}
+
+/// [`neutral_for`] in colour `rgba`; with `null` false, nothing is made for
+/// a view that is not a 2D texture's or an array's (the caller makes it).
+fn colored_for(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE, rgba: u32, null: bool) -> Option<ID3D12Resource> {
     const TEXTURE2D: u32 = 4;
     const TEXTURE2D_ARRAY: u32 = 5;
     let dimension = match view {
@@ -583,12 +612,16 @@ fn neutral_for(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<ID3D12Res
             },
         },
         _ => {
-            null_for(view, at);
+            if null {
+                null_for(view, at);
+            }
             return None;
         }
     };
-    let (Some(texture), Some(host)) = (neutral(), host()) else {
-        null_for(view, at);
+    let (Some(texture), Some(host)) = (colored(rgba), host()) else {
+        if null {
+            null_for(view, at);
+        }
         return None;
     };
     // SAFETY: a slot of our heap, a live texture.
@@ -3631,7 +3664,13 @@ impl HostHeap {
                 make_twinned(&view, self.at(index), self.twin(index))
             };
             if kept.is_none() && !self.sampler {
-                null_for(&view, self.at(index));
+                let waiting_shown = later
+                    && missing_colors()
+                    && is_texture_view(&view)
+                    && colored_for(&view, self.at(index), YELLOW, false).is_some();
+                if !waiting_shown {
+                    null_for(&view, self.at(index));
+                }
             }
             if kept.is_some() || !self.sampler {
                 self.put(index);
@@ -5170,6 +5209,9 @@ pub(crate) fn placed_texture(view: &View) -> Option<View> {
 /// cannot make: unordered access (to a buffer or a 2D texture) or a shader
 /// view. Writes to it are dropped, reads give zeros.
 fn null_for(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) {
+    if missing_colors() && is_texture_view(view) && colored_for(view, at, MAGENTA, false).is_some() {
+        return;
+    }
     let Some(host) = host() else { return };
     let is_buffer = |r: &usize| crate::resource::buffer_bytes(*r as crate::object::This).is_some();
     // Unordered views: whether a buffer, and the title's view dimension.
