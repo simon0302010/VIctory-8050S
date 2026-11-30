@@ -5,6 +5,62 @@ to build, run and measure it, everything found so far (with numbers), the
 traps, and the plan. Keep it current: when something is found, measured or
 decided, update the relevant section here **and** the README, then commit.
 
+## 00000000000000. RESUME HERE (2026-11-30 evening): glass, what is left
+
+User's task: fix the lighting so glass does not glow by itself; for all
+glass ("universal"), no workarounds. Keep going until fixed.
+
+**State:** main cause fixed (section below: 32-lane pixel waves via
+victory-sandbox 4dd3744 + translator v4 eba76a61; warm-up done for v4).
+Recordings for comparison: runtime/logs/screenrec-20261130-0751.mp4 (before)
+and screenrec-fixed-20261130-1345.mp4 (after). The sphere now reads as a
+glass ball. **Remaining:** small coloured sparkles that change every frame
+on some glass (the jar/glass on the diner counter, mesh 8678d3f4; a few dots
+on the sphere), at night ~1:18-1:24 in the fixed recording. Measured at the
+same frames (1480,1500,1520,1540,1740,1750,1760; run base2): NaN px 45/0/36/
+4/12/11/14, huge (>=1000) px on small objects 0/10/178/21/19/0/0.
+
+**Eliminations done with the fix in place (same frames):**
+- all local lights skipped (patch 0x2a90 = s_branch 0x5328): NaN mostly gone
+  (6 and 2 px), huge on the sphere still ~54 px -> the light loop still makes
+  most remaining NaN.
+- sun block skipped (0x1d1c = s_branch 0x2654): sphere huge 54 -> 0-2; BUT
+  tap P (0x2658) shows the sun block writes nothing at the sphere (v55 = 0
+  there), so this is probably a side effect of changed control flow, not the
+  sun math. Unresolved.
+- reflection-probe loop skipped (0x572c = s_branch 0x5e70): huge 228 -> 8 in
+  total, NaN moved to the jar (64 px at 1540). Its sums are zeroed before the
+  branch (0x56a8-0x5718), so not uninitialised quad reads.
+- light-probe loop skipped (0x66f0): useless (its sums stay uninitialised).
+- Light records (s0+480, 384 x 512 B) equal title memory; ambient map
+  (CS_AmbientMap 98888f39, 128x128 RGBA16F) has no NaN.
+- Recording trick "v_min_i32 v38, s89, v38" at 0x5310 is CONTAMINATED where
+  the sun block runs (v38 holds its float); with "2648=7e4c0280,bf800000"
+  (v38 = 0 after the sun block) it should be clean, but rec8 still showed
+  positive huge values in pixels that cannot have them: not understood.
+  In the GLSL (dxil-spirv of the translation) the accumulators are set in
+  both branches of the sun if, so "uninitialised sums" is not the answer.
+
+**Next (in order):**
+1. NaN latch with clean start (trap3 + 2648 patch = job-tmp `trap8`, was
+   started, stopped by the user): tells whether NaN pixels are NaN from the
+   first light (then: before the loop) or which light index precedes it.
+2. Look at the remaining light-loop differences console vs host: helper
+   lanes take their OWN value in first-lane reads (translator helper_own,
+   GLSL `helperInvocationEXT() ? own : WaveReadFirstLane(...)`); on the
+   console helpers get the wave's value. Try VICTORY_HELPER_OWN=0 (needs a
+   warm-up: in the cache key) on base2 frames.
+3. Reflection-probe loop 0x5858-0x5e6c (v_mbcnt lane bits pick a probe
+   sample per quad lane; quad average 0x5e74): check v_mbcnt lowering
+   (host lane index vs prefix count) for pixel waves.
+Method: linux/check/glass/ (exp.sh = traced intro run with
+VICTORY_TRACE_ONLY, tap.py/trap.py patch generators, tr2.py/ch.py/px.py/
+idx.py/sumrun.sh analysis, b375.s = disassembly). Always judge against a
+baseline at the same frames (shots shift by run); delete trace-*.raw after
+(1.7 GB/frame). Never launch runs with `&` from a foreground call.
+Unrelated, seen today: a blocky dotted pattern on her hoodie at frames
+1560/1600 of one run (wrong texture, known open item).
+
 ## 0000000000000. GLASS FIX (2026-11-30 afternoon): pixel shaders in 32-lane waves
 
 **Cause of the glass NaN found and fixed:** the console runs pixel shaders in

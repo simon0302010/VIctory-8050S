@@ -19,7 +19,7 @@ if at != T:
     # Words of the instruction at <at> past the first: s_nop, so the code stays decodable.
     import re
     words = 1
-    for l in open('' + __import__('os').environ.get('DISASM', 'b375.s') + ''):
+    for l in open('linux/check/glass/b375.s'):
         m = re.match(r'\s+([0-9a-f]{6}): ((?:[0-9A-F]{8} )+)', l)
         if m and int(m.group(1), 16) == at:
             words = len(m.group(2).split())
