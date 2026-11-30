@@ -5,6 +5,28 @@ to build, run and measure it, everything found so far (with numbers), the
 traps, and the plan. Keep it current: when something is found, measured or
 decided, update the relevant section here **and** the README, then commit.
 
+## 0000000000000. GLASS FIX (2026-11-30 afternoon): pixel shaders in 32-lane waves
+
+**Cause of the glass NaN found and fixed:** the console runs pixel shaders in
+32-lane waves; RADV ran them in 64-lane waves (vkd3d-proton cannot ask a
+size for fragment shaders). The glass's forward light loop (b375...) is a
+scalarized loop over a wave-wide light range (subgroupMin/Max/Or, first
+lane): two console waves in one host wave mixed their counters and masks,
+iterations ran with garbage light indices, read records outside the 384
+lights and lit glass with NaN/inf. victory-sandbox 4dd3744 adds
+`RADV_PERFTEST=pswave32` (VICTORY_PS_WAVE64=1: RADV's choice). Sphere:
+100-350 NaN px/frame -> 0; whole forward pass over 9 frames: 1 NaN px.
+It must be set on the Linux side (victory.exe's env does not reach RADV).
+Also (eba76a61, translator v4): reads of lanes the host does not run take
+the reader's own value (VICTORY_ABSENT_LANES); not the cause on its own.
+Tools used: in-place patch "v_min_i32 v38, s89, v38" at 0x5310 (+ v38 = 0 at
+0x2648) records the least light index per pixel; garbage = negative.
+**Still open:** huge (not NaN) values on some glass in daylight shots (a
+green glass object flares over a quarter of the screen in clean1 frame
+1500); suspect the sun specular block (0x1d18-0x2654: GGX with roughness
+clamped at 0.001, sun shadow). Windows at 1,000-10,000 look like real
+daylight.
+
 ## 000000000000. GLASS "DISCO" HUNT (2026-11-30 day): where the NaN comes from
 
 User: all disco objects are glass (the "plasma globe" is an unlit glass
