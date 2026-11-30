@@ -69,6 +69,24 @@ never streamed)?
   busy stretches (copies 14.6 ms 60 MB, textures 5.9 ms), title GPU time 55-82
   ms/frame by its timestamps.
 
+**City drive 1 of 3 (drive3, run-1796065745, VICTORY_STALE_TEXTURES=0):**
+black roads/house walls still there -> stale blanking is NOT the cause.
+Stall 4.1 s (19:14:18.7-22.8 UTC): "the pass over the heap's views: 783.9 ms
+looking at slots, 772.6 ms waited for at the lists' close" (normally ~8):
+the heap BUFFER pass (draw.rs ~930, `mirror(.., for_draw=true)` per buffer
+slot, which makes host copies of title buffers on first use) took ~4 s in one
+frame. Relay waits for the card and landings were all < 0.7 s. Next: time
+the buffer-copy creations in that pass (count, bytes, slowest), spread/avoid.
+
+**Black flicker reproduces UNATTENDED** (bench-city.sh + BENCH_DRIVE=80-200:W,
+night, near spawn; run cityblack, screenshots every 3 s): the player's shirt
+gets irregular black blotches (2391, 2736, 3265, 3495); 3204 a dark rectangle
+on the road whose top/right edges meet the character (the street light's
+light missing there). Not textures: a screen-space lighting/shadow step
+(tiled light lists or a screen-space shadow marching through wrong/stale
+depth). Probably also the black road sections / house walls of the drives.
+Run citytrace: per-draw lit-image snapshots on frames 2300..3300 step 125.
+
 Drive tooling (new): `linux/drive.sh <label> [minutes]`: user's own save,
 catch-stalls beside it, panel on, **F8 = capture key** (VICTORY_CAPTURE_KEY,
 capture.rs key_poll: screenshot + ops listing of the next 2 frames into
