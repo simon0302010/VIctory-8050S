@@ -5,7 +5,54 @@ to build, run and measure it, everything found so far (with numbers), the
 traps, and the plan. Keep it current: when something is found, measured or
 decided, update the relevant section here **and** the README, then commit.
 
-## 000000000000000000. NOW (2026-11-30 late): glass PAUSED, textures / black flicker / frame drops / planes
+## 0000000000000000000. RESUME HERE (2026-11-30, end of day): facts, not guesses
+
+**User feedback at the end (important):** the user is frustrated: days of
+work, two weekly limits used, no visible fix; too much guessing (skip a
+pass, look, repeat), heavy captures that missed, runs started without
+asking. Next session: ONE problem at a time, the one with a MEASURED cause,
+with a hard time/run budget agreed with the user; when the budget is spent
+without a verified improvement, stop and report. Ask before every run the
+user would see; announce each launch.
+
+What is MEASURED (details in the sections below):
+1. **City freezes (1-5 s):** in drive3 (run-1796065745) the 4.1 s stall at
+   19:14:18.7-22.8 UTC coincides with "the pass over the heap's views per
+   frame: 783.9 ms looking at slots" (normally ~8): the heap BUFFER pass
+   (draw.rs ~930, `look` -> `mirror(index, handle, for_draw = true)` for
+   every buffer slot, making host copies of title buffers on first use). In
+   drive2's 4.8 s stall title-main spun in its fence poll (title+0x4fb0c03,
+   title base 0x6fffed270000) with every other thread idle. **Recommended
+   first task:** time that pass's parts (new buffer copies made: count,
+   bytes, slowest; resource creation; copies) and spread or avoid the
+   work; verify on a city bench run (logs show it without the user).
+2. **Memory:** drive2 swapped out 6.4 GB in 10 min, ~4 GB available
+   throughout (game RSS 7-10 GB + the card's memory in the same 30 GB).
+3. **Black flicker is NOT texture slots** (VICTORY_MISSING_COLOR=1: patches
+   stayed black). Not: clear bits, bent cones, shadow-mask denoiser,
+   CS_TraceShadowRays, the upscaler (FSR4 too), NaN.
+4. **Daytime: no sun shadows beyond ~5 m from the player** (user's recording
+   logs/rec2min/jpg, every frame numbered; frame 1880: a near-black
+   branch-shaped patch mid-road for one frame). Deterministic in every
+   daytime frame -> the second task: dump the cascade shadow maps of a
+   daytime frame, see which cascades are empty and why. Likely the same bug
+   as the black flicker (shadow maps), unproven.
+   The attempt with a copy of the user's save (runtime/state-bench-day,
+   run dayshadow) never reached the world (no in-game lines): bench-city's
+   Enter presses probably do not fit that save's menus; check before reuse.
+5. **Glass flares:** the probe light (CS_Primary_* SH records, rays all
+   miss), not the glass shader; needs working ray tracing. Paused.
+
+User sessions: city drive budget 3, **1 used** (drive3); drive2 and the
+2-min recording (rec2min) were separate sessions. City drives with sound
+(DRIVE_AUDIO=1), everything else sound off. The intro corridor planes
+(minutes 3-4) need the user to walk there; not looked at yet.
+Capture folders kept (runtime/logs): drive2, drive3 (perf stall dumps, F8
+shots), rec2min (+jpg), f8dump (3.8 GB raw target dumps of 4 night frame
+pairs 1418/19, 1550/51, 1670/71, 1853: shadow maps of a night street scene
+are in there), tbox (ops listings only). Disk ~64 GB free.
+
+## 000000000000000000. (2026-11-30 late): glass PAUSED, textures / black flicker / frame drops / planes
 
 **User (2026-11-30, after two days on the glass without a visible fix): stop
 the disco/glass work for now.** Priorities now: (1) textures flickering black,

@@ -180,6 +180,21 @@ What was found on the way, measured:
   own; sharing heaps (`VICTORY_INPLACE_GROUP=1`) made it worse (341-396 ms),
   so their number is not the cause.
 
+### Open picture and stall problems (2026-11-30)
+
+- **Freezes of 1-5 s while driving**: in a measured drive the 4 s freeze is
+  one pass of ours (making host copies of the buffers shaders pick by index)
+  taking ~780 ms a frame instead of ~8. Not fixed yet.
+- **Memory**: 6.4 GB swapped out in a 10-minute city drive; ~4 GB free.
+- **Black flicker** on roads, walls, the player's shirt: not missing
+  textures (`VICTORY_MISSING_COLOR=1` shows empty texture slots in magenta,
+  yellow or cyan; the flicker stays black). Daytime: no sun shadows beyond
+  ~5 m from the player, and single frames with black shadow-like patches:
+  the shadow maps are the next suspect.
+- **Glass flares**: the probe lighting the glass reflects is far too bright
+  because every probe ray misses without built ray-tracing structures; the
+  glass shader itself computes right.
+
 ## What this fork adds
 
 | Piece | What it does |
