@@ -5,6 +5,69 @@ to build, run and measure it, everything found so far (with numbers), the
 traps, and the plan. Keep it current: when something is found, measured or
 decided, update the relevant section here **and** the README, then commit.
 
+## 00000000000000000000. THREE CAUSES MEASURED FROM EXISTING CAPTURES (2026-11-30 night, no game run)
+
+Supersedes the "next" items of the section below where they differ.
+
+**1. The freezes are the kernel reclaiming memory inside our GPU-memory
+allocations.** `linux/perf/stall-waits.py` (new) on drive 3's 4.1 s dump
+(logs/drive3/perf/ring.data.2026113020142379): non-idle CPU samples fall from
+~1,400 to ~85 per 250 ms for 4 s; every thread of ours sleeps on a futex,
+except `victory-aside` and `victory-views`, which sit in `drm_ioctl` ->
+page allocation -> `__alloc_pages_slowpath` -> (a) `try_to_free_pages` ->
+`zswap_shrinker_scan` -> `swap_write_submit` -> `wbt_wait` (zswap writing to
+the swap partition, throttled) and (b) `try_to_compact_pages` ->
+`migrate_pages` (TLB flush IPIs). kswapd0/kcompactd0 busy beside them. Since
+boot: allocstall_normal 1.4 M, compact_stall 761 k. System: zswap on
+(shrinker on), swap = NVMe partition, vm.min_free_kbytes 67,584,
+watermark_scale_factor 10, THP always/defrag madvise. So the "783 ms heap
+buffer pass" is a victim (it makes buffers = allocations), not the cause;
+the same explains "slow when VRAM is nearly full". Demand exceeds RAM:
+game RSS 7-10 GB + GTT up to 15.7 GB + desktop (Chrome was running) in 30 GB.
+- Mitigation, no code: `sudo linux/tune-memory.sh` (new; `undo` restores):
+  min_free 512 MB, watermark scale 200, zswap shrinker off, wbt off. Close
+  the browser while playing. Verify on one drive: `memory.txt` now has
+  `allocstall`/`compactstall` per 2 s (drive.sh), and count stall dumps.
+- Fix, code: (i) no GPU-memory allocation on a frame's path: host buffers
+  and textures cut from heaps reserved at start and never given back (today
+  the pool frees blocks when RAM is low and remakes them: 86k textures,
+  7.6 GB in a city drive); a fixed cap of our card memory (~10-11 GB), our
+  own LRU inside it. (ii) less memory: title buffers in place through
+  udmabuf (step 5b: private title memory as sections), windows gone with it.
+
+**2. Daytime sun shadows beyond the near range are ray traced by the title.**
+`linux/check/picture/shadowpasses.py drive2/frame-10984-ops.txt` (new): the
+frame runs `CS_RaytraceShadows_Mixed`, `CS_RTDistantShadowTrace32_Tiled`,
+`..TemporalUpsample4X32`, `..LeakPlug32_Tiled`, `CS_RTDistantShadowCopyDepthHalfRes`,
+`CS_IrradianceCache_ShadowTrace_WithFar`. `cascades.py` (new): the sun atlas
+is 1280x5120 D16 (4 slots of 1280), and ALL four slots get draws in every
+drive frame (drive2: 681/308/1145/147; drive3: 599/402/675/130): the
+cascades are not empty and culling is not the cause. The atlas is read only
+by forward `PS_Textured_Eight_*`, `CS_RaytracingResolve_*` and two unnamed
+programs, never by `VS_TiledLighting`. With `rays_miss()` every ray misses,
+so everything past what the Mixed pass takes from the map is unshadowed.
+**Do not dump cascades (old task 2): it is the ray-tracing cluster**, with
+the glass flares/probes, interiors, light through walls, glowing eyes.
+Night uses another chain (`CS_GenerateShadowMasks_Checkerboard_NoHair`,
+`_HairOnly`, `CS_TraceShadowRays_Checkerboard`, `CS_DenoiseShadowMaskLDSPacked`,
+`CS_ShadowMaskPrunePrescalarizedLightMask` on the 7680x90 mask; 3,394 draws
+into 768x768 and 787 into 256x256 D16 maps a frame): the night black flicker
+is in there; f8dump's frame pairs (maps + mask, raw) are not analysed yet
+(zero-run next step: diff 1418 vs 1419 per target).
+
+**3. Upstream is no shortcut for ray tracing**: 479 commits ahead (138 in the
+shader crate), its ray/shadow-named commits are about host copies, not the
+structure builder.
+
+Plan proposed to the user (awaiting their choice): A memory/freezes (above),
+B ray tracing made to work: offline validator of dumped structures (node
+layout as RADV's radv_bvh.h; boxes contain children, no NaN, brute-force rays
+agree) to tell builder from traversal, then speed (the builder's writes need
+no copy-back: the CPU never reads them), C night flicker from f8dump, D
+planes need the user's corridor capture (F8 ops listing was 1 op in drive3:
+check the capture key's listing first). F8 listings of drive3 frame-2184/2185
+are truncated to one op; 4945/5814/6316 are whole.
+
 ## 0000000000000000000. RESUME HERE (2026-11-30, end of day): facts, not guesses
 
 **User feedback at the end (important):** the user is frustrated: days of

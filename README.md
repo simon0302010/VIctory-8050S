@@ -182,15 +182,21 @@ What was found on the way, measured:
 
 ### Open picture and stall problems (2026-11-30)
 
-- **Freezes of 1-5 s while driving**: in a measured drive the 4 s freeze is
-  one pass of ours (making host copies of the buffers shaders pick by index)
-  taking ~780 ms a frame instead of ~8. Not fixed yet.
+- **Freezes of 1-5 s while driving**: measured (`linux/perf/stall-waits.py`
+  on a 4 s freeze): two of our threads sit inside a GPU-memory allocation in
+  the kernel's direct reclaim (zswap writing to disk) and compaction; all
+  else waits. The game plus our copies need more than the machine's RAM.
+  `sudo linux/tune-memory.sh` is a mitigation (kernel keeps ~1 GB free in the
+  background); the fix (no allocations on a frame's path, less memory) is open.
 - **Memory**: 6.4 GB swapped out in a 10-minute city drive; ~4 GB free.
 - **Black flicker** on roads, walls, the player's shirt: not missing
   textures (`VICTORY_MISSING_COLOR=1` shows empty texture slots in magenta,
   yellow or cyan; the flicker stays black). Daytime: no sun shadows beyond
   ~5 m from the player, and single frames with black shadow-like patches:
-  the shadow maps are the next suspect.
+  measured since: all four sun cascades are drawn; the far sun shadows are
+  the title's ray-traced passes (`CS_RTDistantShadowTrace*`,
+  `CS_RaytraceShadows_Mixed`), whose rays all miss here. Needs working ray
+  tracing, like the glass flares.
 - **Glass flares**: the probe lighting the glass reflects is far too bright
   because every probe ray misses without built ray-tracing structures; the
   glass shader itself computes right.

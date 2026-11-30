@@ -29,17 +29,21 @@ while [ "$(cat "$logs/latest.txt" 2>/dev/null)" = "$old" ] && kill -0 $runner 2>
 log=$logs/$(cat "$logs/latest.txt")
 echo "log: $log"
 # Memory every 2 s: UTC time (as the log), MemAvailable MB, swap-ins and -outs
-# (pages since the last line), the game's resident and swapped-out MB.
+# (pages since the last line), the game's resident and swapped-out MB, and how
+# often an allocation had to reclaim or compact memory itself since the last line.
 (
     read -r _ i0 < <(grep pswpin /proc/vmstat); read -r _ o0 < <(grep pswpout /proc/vmstat)
+    vm() { awk -v k="$1" '$1 ~ k {s += $2} END {print s + 0}' /proc/vmstat; }
+    a0=$(vm '^allocstall_'); c0=$(vm '^compact_stall$')
     while kill -0 $runner 2>/dev/null; do
         sleep 2
         read -r _ i1 < <(grep pswpin /proc/vmstat); read -r _ o1 < <(grep pswpout /proc/vmstat)
+        a1=$(vm '^allocstall_'); c1=$(vm '^compact_stall$')
         pid=$(pgrep -f '[v]ictory.exe run' | while read -r p; do echo "$(awk '/VmRSS/ {print $2}' /proc/$p/status 2>/dev/null || echo 0) $p"; done | sort -n | tail -1 | cut -d' ' -f2)
         rss=0; swp=0
         [ -n "$pid" ] && { rss=$(awk '/VmRSS/ {print int($2/1024)}' /proc/$pid/status 2>/dev/null); swp=$(awk '/VmSwap/ {print int($2/1024)}' /proc/$pid/status 2>/dev/null); }
-        echo "$(date -u +%H:%M:%S) avail $(awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo) swapin $((i1 - i0)) swapout $((o1 - o0)) rss ${rss:-0} swapped ${swp:-0}"
-        i0=$i1; o0=$o1
+        echo "$(date -u +%H:%M:%S) avail $(awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo) swapin $((i1 - i0)) swapout $((o1 - o0)) rss ${rss:-0} swapped ${swp:-0} allocstall $((a1 - a0)) compactstall $((c1 - c0))"
+        i0=$i1; o0=$o1; a0=$a1; c0=$c1
     done
 ) > "$logs/$label/memory.txt" &
 # The world: a frame line with 1,000 draws or more.
