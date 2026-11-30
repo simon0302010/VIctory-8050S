@@ -5,6 +5,56 @@ to build, run and measure it, everything found so far (with numbers), the
 traps, and the plan. Keep it current: when something is found, measured or
 decided, update the relevant section here **and** the README, then commit.
 
+## 00000000000. RESUME HERE (2026-11-30, after the night session)
+
+Task: keep fixing the picture bugs for real (stand-ins only as such, and
+called workarounds). Open, in the user's priority: objects vanish and fade
+back in; textures late / flickering black / staying black; huge black
+planes; disco lights; interiors wrongly lit; intro: phone screen blank,
+black flickers on her glass, "everything else that looks off".
+
+**User feedback after the night (2026-11-30):**
+- Disco lights got better (no more screen-wide flares), but light sources
+  and other reflective objects now show **a bunch of tiny coloured pixels
+  inside them** ("still looks incredibly off"). Likely the same root as the
+  NaN / 65,504 pixels the forward pass writes at lamps (see below): bloom no
+  longer spreads them as much, but the pixels themselves are still wrong.
+  Reflective objects too: check the glass pass (also writes NaN) and the
+  reflection images.
+- Black planes: not fixed, never caught in a capture. Ask the user for a
+  time/place when they see one; possibly helped by the port-2 fix (stale
+  slots read by index), unverified.
+
+**State of the code** (`main`, installed = e10c0c25, diagnostics build):
+defaults changed tonight: port 2's fallback scans every changed heap page
+each frame; glossy light bounded after CS_SpatialFilter* (stand-in; eyes
+and diner floor better). Shader cache warmed for the default and for
+VICTORY_RDNA_FLOAT=13 and =0.
+
+**Next steps, in order:**
+1. Coloured pixels at lamps/reflective objects: find the instruction in
+   `b37565055f2f7d3b` (forward emissive, PS_Textured_Eight_e0305669) that
+   makes inf/NaN. Plan: replay that one draw alone (bufdump its buffers and
+   constants, as the Formula replay did for a compute program) or a CPU
+   emulator of its ISA (`shader-info --disasm`; linux/check/formula/emu.py
+   is a compute-only starting point). Same for the glass pixel shaders
+   139ebdf08050bc7c / f3d99ee2d6047d47 (black glass flickers).
+2. Phone screen: the video target is right; the forward emissive draw over
+   the screen (PS a5d8f39892a63276) writes one flat navy. Dump its material
+   constants (Cbv s2+0, 512 B) and find which index/UV it uses.
+3. Vanishing objects: still no repro in bench runs; needs a capture of an
+   event (ask the user, or long still-camera city runs with
+   VICTORY_CAPTURE_EVERY_MS and linux/check/picture/vanish.py).
+4. Wrong texture on her hoodie seen once (cu0 run): run VICTORY_HEAP_AUDIT
+   on such a frame.
+
+Method that worked tonight: VICTORY_THIN=0 + VICTORY_TRACE_AFTER=1 +
+VICTORY_TRACE_FORMAT + VICTORY_TRACE_MAX on one listed frame, order the
+snapshots by SUBMIT lines; count NaN/huge per snapshot. Shots shift between
+runs by tens of frames, so use whole-texture snapshots, not fixed boxes.
+Judge every claim over 2+ runs with warmed caches (an unwarmed run shifts
+the cutscene and misled once tonight).
+
 ## 0000000000. NIGHT SESSION (2026-11-30, unattended): what was found and done
 
 User's list for this session: everything in 000000000 below, plus (added
