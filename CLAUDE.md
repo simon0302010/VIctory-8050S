@@ -27,8 +27,18 @@ black flickers on her glass, "everything else that looks off".
   with a red fringe, a blue sliver next to it. Same lamp as the NaN-alpha
   pixels from b37565055f2f7d3b. The ceiling lights are fine (user, comparing
   with a console screenshot of the diner: crisp 4-tube panels in both); the
-  smeared strip at 1:07 is just them out of focus/at an angle. The plasma
-  globe is the bug.
+  smeared strip at 1:07 is just them out of focus/at an angle.
+  **"Plasma globe" was a wrong guess (user: there is no plasma ball on the
+  console).** cu0 frame-1580 (wider shot) shows the object: a glass ball on
+  a red pedestal by the door, most likely a gumball machine (glass globe
+  full of coloured balls). On our build it glows: the coloured balls come
+  out as blue-white blobs with red/green/pink specks and flares. So an
+  unlit object is rendered as a light source: b37565055f2f7d3b /
+  PS_AlphaTransmission (glass) write huge/NaN values for it, it is not a
+  lamp being too bright. Other spots in the same shots: a blue dot on the
+  ceiling, green dots at a table (cu0 1550), a background man's white
+  glowing eyes; check those against the console too. Every "plasma globe"
+  below means this object.
 - (Earlier report, superseded:) disco lights got better (no more screen-wide flares), but light sources
   and other reflective objects now show **a bunch of tiny coloured pixels
   inside them** ("still looks incredibly off"). Likely the same root as the
