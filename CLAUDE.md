@@ -42,7 +42,7 @@ same frames (1480,1500,1520,1540,1740,1750,1760; run base2): NaN px 45/0/36/
   both branches of the sun if, so "uninitialised sums" is not the answer.
 
 **Next (in order):**
-1. NaN latch with clean start (trap3 + 2648 patch = job-tmp `trap8`, was
+1. NaN latch with clean start (trap3 + 2648 patch = linux/check/glass/patches/trap8.txt, was
    started, stopped by the user): tells whether NaN pixels are NaN from the
    first light (then: before the loop) or which light index precedes it.
 2. Look at the remaining light-loop differences console vs host: helper
