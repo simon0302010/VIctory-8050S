@@ -5,7 +5,93 @@ to build, run and measure it, everything found so far (with numbers), the
 traps, and the plan. Keep it current: when something is found, measured or
 decided, update the relevant section here **and** the README, then commit.
 
-## 000000000000000. RESUME HERE (2026-11-30 late): glass sparkles, bisected
+## 0000000000000000. RESUME HERE (2026-11-30 night): how to continue
+
+**User's instruction for this work: "Start with it all": work through the
+whole plan without stopping and without asking (the user asked "why did you
+stop?" when a turn ended after a commit). Order: (1) glass NaN/sparkles
+(below), (2) phone screen in the intro (section 0000000000, "Phone, later":
+PS a5d8f39892a63276 writes flat navy), (3) vanishing objects, (4) textures
+late/black, (5) black planes, (6) interiors wrongly lit, (7) the wrong
+texture on her hoodie (heap audit on such a frame). Runs on state-bench are
+allowed (bench-scene/exp.sh do that), sound off, one run at a time, never
+`&` from a foreground call; delete trace-*.raw after each analysis (disk
+92% full, ~75 GB free). Commit + push (`git push personal HEAD:main`) after
+each finding, update this file.**
+
+State: `main` = 72b44010, installed in the runtime (VICTORY_BINDLESS_ALIAS
+off by default). Tree clean.
+
+### Glass: exact next step
+NaN on glass is not in the light loop (exit 0x5330) nor the reflection
+probes (exit 0x5e74). Remaining part of b375 to bisect, in order:
+1. 0x6d54 (`s_mov exec_lo, s30`, 4 B): light-probe result v62, v61, v60
+   (normalised, x v27 factor). Tap: export v62,v61,v60 + v28.
+2. 0x6dcc (`s_mov exec_lo, s32`): after a second image_sample_lz (0x6db4,
+   texture at s[8:9]+0x1340, scaled by s24) that REPLACES v62/v61/v60 for
+   lanes with v11 == -1 (a fallback, e.g. sky/ambient).
+3. 0x6e98: after the s52 material branch (0x6e40 skips a material-record
+   lookup when s52; s52 = (s75 == 0xffff) ? exec : 0, restored from a
+   VGPR-lane spill that unspill already turns into s_mov s52, s109).
+4. 0x6ea0..0x6f50: v_log_f32 of (1 - v24) clamp, v_rcp_f32 of a constant
+   s0 (rcp(0) = inf if the constant is 0!), fog-like math; then up to the
+   colour sums at 0x7218 (earlier tap F found NaN there) and the final mix
+   0x7514.
+Judge against the unpatched baseline base3 (frames 1480/1520/1540: NaN
+0/15/0 px, a green glass object ~800 px at 65,504 in 1540). NaN pixels are
+few and shift by run: tap several frames, count NaN per channel.
+
+### How to make a tap (recipe)
+Python snippet as in linux/check/glass/patches/tap*.txt generation (see the
+heredocs in git history of this session or copy tapW's logic):
+```
+T, END, AT = 0x7514, 0x7584, <tap offset>
+mov = lambda d, s: 0x7E000200 | (d << 17) | s          # s: 256+n for vN, n for sN
+cvt = lambda d, s: 0x7E000C00 | (d << 17) | s          # v_cvt_f32_u32
+log = lambda d, s: 0x7E000000 | (d << 17) | (0x27 << 9) | s   # v_log_f32
+w = [0xbefe033e, <4 moves into v11,v10,v9,v8 (MRT0 r,g,b,a)>]
+w += [0x7E000000 | (d << 17) | (1 << 9) | 0x80 for d in (0, 31, 18, 17)]  # MRT1 = 0
+w += [0xBF800000] * ((END - T) // 4 - len(w))
+simm = ((T - (AT + 4)) // 4) & 0xFFFF
+print('b37565055f2f7d3b:%x=' % T + ','.join('%08x' % x for x in w)
+      + '/%x=%08x' % (AT, 0xBF820000 | simm) + ',bf800000' * (words_at_AT - 1)
+      + '/7510=bf810000')
+```
+- `0xbefe033e` = s_mov exec_lo, s62 (exec before the light branch; needed
+  when tapping inside a branch). `7510=bf810000` = s_endpgm before the tail
+  (only tapped pixels export; else "a hardware SGPR input"). Pad the tapped
+  instruction's extra dwords with s_nop (bf800000); instruction sizes from
+  b375.s. Moves overwrite v8-v11: order them so no source is clobbered.
+- SOP2 opcodes: s_mul_i32 0x26, s_bfe_u32 0x27 (literal 0xFF + (width<<16|off)).
+- The translator refuses descriptor address/format reads; size reads work.
+- Run: `VICTORY_TRACE_ONLY=b37565055f2f7d3b VICTORY_CODE_PATCH="$(cat
+  linux/check/glass/patches/X.txt)" TRACE_MAX=2000 linux/check/glass/exp.sh
+  <label> 1480,1520,1540 26` (~4 min, background). Check the run log for
+  "shader does not translate" (then the patch is wrong) and
+  "VICTORY_CODE_PATCH: ... words=N".
+- Analysis: `python3 linux/check/glass/chans.py <logs>/<label> <frame>
+  name1,name2,name3,name4` (NaN / >=1000 per channel per draw),
+  `vals.py` (most common exported tuples), `maxs.py` (tapL texel maxima),
+  `e5.py` (R32_UINT as RGB9E5), `r11.py` (R11G11B10 snapshots).
+  Logs dir: ~/.local/share/victory-sandbox/runtime/logs.
+
+### Facts learned this session (keep)
+- trap3/trap8 latches (v_cndmask at 0x5308) were inverted; all "light
+  index" conclusions from them are void.
+- The probe texture the glass samples (bindless entry 819/889) is the
+  R9G9B9E5 view of the 2304x576 R32_UINT written by CS_Primary_SpatialFilter
+  (27eda70a) and copied by alias copies for table readers; its values (up to
+  ~4,500, x s38 = 8) are the engine's own; IrradianceCache R11G11B10 atlas
+  1280x2560 max 4,480. Large indoor probe light = no ray-traced visibility
+  (suspect; test with VICTORY_BVH_BUILDER=1).
+- Other R9G9B9E5-over-R32_UINT bindless views exist: 640x360, 2048x512,
+  1280x320, 768x192 (log line "a texture picked by index lies in the memory
+  of a texture the host renders to").
+- f32 denormal MODE is not modelled; DXIL carries no fp32-denorm-mode
+  (dxil-spirv would honour "fp32-denorm-mode"="ftz" on the entry function:
+  bitcode.rs writes attribute groups 1-4 only). Not needed for the glass.
+
+## 000000000000000. (2026-11-30 late) glass sparkles, bisected
 
 Taps (VICTORY_CODE_PATCH, patches in linux/check/glass/patches, analysis
 chans.py / vals.py / maxs.py / e5.py / r11.py) on b37565055f2f7d3b, intro
