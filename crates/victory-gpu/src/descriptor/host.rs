@@ -2713,6 +2713,36 @@ impl HostHeap {
             }
             let _made = self.made.lock(slot);
             if self.made.get(slot) == Some(key) {
+                #[cfg(feature = "diagnostics")]
+                {
+                    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if n < 300 || n.is_multiple_of(5000) {
+                        let brief = |v: Option<View>| match v {
+                            Some(View::Placed(_, r, d)) => format!(
+                                "at {:#x} {}x{} f{} mips {} first {}",
+                                u64::from(d[10]) | u64::from(d[11]) << 32,
+                                u64::from(r[4]) | u64::from(r[5]) << 32,
+                                r[6],
+                                r[8],
+                                r[7] >> 16,
+                                crate::resource::first_mip(&d)
+                            ),
+                            Some(other) => format!("{other:?}").chars().take(80).collect(),
+                            None => "none".into(),
+                        };
+                        let new = self.made.get(index).and_then(|k| view_at(k as u32, (k >> 32) as u32));
+                        tracing::warn!(
+                            n,
+                            stale = slot,
+                            by = index,
+                            frame = crate::frame::current(),
+                            "a slot made null as stale: {} <- by {}",
+                            brief(view_at(key as u32, (key >> 32) as u32)),
+                            brief(new)
+                        );
+                    }
+                }
                 self.unmake(slot);
             }
         }

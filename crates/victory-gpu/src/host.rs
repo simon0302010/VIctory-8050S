@@ -3758,9 +3758,20 @@ fn relay_worker() {
             }
         };
         match next {
-            Ok(items) => host.relay_land(items, &mut fetch),
+            Ok(items) => {
+                let landing = std::time::Instant::now();
+                let n = items.len();
+                host.relay_land(items, &mut fetch);
+                let ms = landing.elapsed().as_millis();
+                if ms >= 300 {
+                    tracing::warn!(ms, items = n, frame = crate::frame::current(), "a long landing: the relay took this long to land what the card had run");
+                }
+            }
             Err(target) => {
                 let waiting = std::time::Instant::now();
+                // SAFETY: a plain query.
+                let completed_then = unsafe { host.fence.GetCompletedValue() };
+                let pending = line().line.len();
                 #[cfg(feature = "diagnostics")]
                 let _card = crate::timeline::card_wait(Some(target));
                 // SAFETY: the host's fence and this thread's event.
@@ -3773,6 +3784,18 @@ fn relay_worker() {
                     std::thread::sleep(std::time::Duration::from_millis(1));
                 }
                 RELAY_STATS[2].fetch_add(waiting.elapsed().as_micros() as u64, Ordering::Relaxed);
+                let ms = waiting.elapsed().as_millis();
+                if ms >= 300 {
+                    tracing::warn!(
+                        ms,
+                        target,
+                        completed_then,
+                        behind = target.saturating_sub(completed_then),
+                        pending,
+                        frame = crate::frame::current(),
+                        "a long wait for the card: the relay waited this long for the next flight to finish on the card"
+                    );
+                }
             }
         }
     }
