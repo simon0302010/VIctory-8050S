@@ -19,7 +19,13 @@ black flickers on her glass, "everything else that looks off".
   flares are NOT gone; the NaN/65,504 pixels from the forward pass still
   reach bloom at times). A full-screen recording of a 3-min intro run is in
   runtime/logs/screenrec-20261130-0751.mp4 (run-1796021498.log; grim+x264,
-  ~25 fps) to find such moments.
+  ~25 fps) to find such moments. At 1:07 (diner, waitress + protagonist):
+  the plasma globe on the counter (behind her chin, screen ~1110-1200 x
+  680-740) is a clump of saturated blue/white blobs with red, magenta and
+  green specks, its pattern changing every frame, at times a magenta-white
+  flare off its left side; ceiling lights top right a blown-out warm strip
+  with a red fringe, a blue sliver next to it. Same lamp as the NaN-alpha
+  pixels from b37565055f2f7d3b.
 - (Earlier report, superseded:) disco lights got better (no more screen-wide flares), but light sources
   and other reflective objects now show **a bunch of tiny coloured pixels
   inside them** ("still looks incredibly off"). Likely the same root as the
