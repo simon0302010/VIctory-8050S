@@ -4,8 +4,9 @@
 # every 5 s window with a frame over STALL_MS), F8 = capture key (the next two
 # frames: screenshot + every op, into logs/<label>), and the game closed
 # MINUTES after the world loaded (first frame line with 1,000+ draws).
+# Sound off unless DRIVE_AUDIO=1 (the user's rule: off unless they ask).
 #
-# Usage: linux/drive.sh <label> [minutes]   (sound on unless DRIVE_AUDIO=0)
+# Usage: linux/drive.sh <label> [minutes]
 set -u
 label=${1:-drive}; minutes=${2:-10}
 logs=~/.local/share/victory-sandbox/runtime/logs
@@ -13,7 +14,7 @@ mkdir -p "$logs/$label"
 old=$(cat "$logs/latest.txt" 2>/dev/null)
 STALL_MAX=${STALL_MAX:-12} linux/perf/catch-stalls.sh "$logs/$label/perf" > "$logs/$label/stalls.out" 2>&1 &
 catcher=$!
-audio=--audio; [ "${DRIVE_AUDIO:-1}" = 0 ] && audio=--no-audio
+audio=--no-audio; [ "${DRIVE_AUDIO:-0}" = 1 ] && audio=--audio
 VICTORY_CAPTURE="Z:\\victory\\logs\\$label" VICTORY_CAPTURE_KEY=0x77 VICTORY_PANEL=1 \
     victory-sandbox run $audio >/dev/null 2>&1 &
 runner=$!

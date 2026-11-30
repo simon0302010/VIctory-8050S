@@ -36,6 +36,18 @@ of the ray-tracing structure builder (off): not the planes. Texture queue:
 **2,900-6,500 "waiting for their memory"** (looked at, memory not mapped,
 never uploaded) at every line.
 
+**Planes repro (user, 2026-11-30): in the intro, walking through the corridor
+after the opening scene (minutes 3-4), many surfaces glitch through the
+scene.** NOT unattended: the player must walk there (user will do it about twice),
+with sound off; F8 captures + a tracer on a frame with a plane.
+
+Texture A/B (intro, lookdef vs VICTORY_TEXTURE_LOOK_MS=100): last look to
+upload 1,000 -> 166 ms median (mean 5.2 -> 1.9 s), but written-to-shown for
+slots that waited for memory stays ~8 s median (mean 12.6 vs 10.3 s): most of
+the wait is before the memory counts as there. Next: is it really unmapped
+that long, or does the check miss mappings (GPU page-copy aliases, levels
+never streamed)?
+
 Drive tooling (new): `linux/drive.sh <label> [minutes]`: user's own save,
 catch-stalls beside it, panel on, **F8 = capture key** (VICTORY_CAPTURE_KEY,
 capture.rs key_poll: screenshot + ops listing of the next 2 frames into
