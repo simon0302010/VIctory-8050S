@@ -55,6 +55,20 @@ Found, not fixed (details for the next session):
   written in that frame (a history): a NaN weight in a temporal pass would
   stick there. Colour packing is fine (v_cvt_pkrtz rounds toward zero).
   Next: which pass writes NaN alpha (needs the reliable tracer).
+  **Narrowed later (dl5, whole-texture snapshots after every draw,
+  VICTORY_TRACE_AFTER=1):** the lit scene (RGBA16F) is clean after the
+  tiled lighting and gets its NaN-alpha / 48,000-65,504 pixels from the
+  forward pass: pixel shader `b37565055f2f7d3b` (PS_Textured_Eight_e0305669,
+  mesh ba8d52f4ea1a1bac and 8678d3f43fd2b498; the lamps) and the glass
+  `PS_AlphaTransmission_eb34a03f` (pixel 139ebdf08050bc7c, f3d99ee2d6047d47),
+  which adds NaN pixels too (black glass flickers?). NOT the translator's
+  RDNA float shortcuts: with warmed caches VICTORY_RDNA_FLOAT=13 (no legacy
+  shortcut) and =0 (none) still give 300-2,100 NaN pixels in diner frames
+  (a first, unwarmed run suggested otherwise: the cutscene had shifted).
+  65,504 is the largest half: the shader's value was larger (inf?) before
+  the toward-zero packing. Next: replay that draw alone (inputs from a
+  bufdump) and step the shader, or emulate it (linux/check/formula/emu.py
+  style) to find the operation that makes inf/NaN.
 - **Glass black flickers**: in the phone shot her back glass has jagged black
   patches near its rim in some frames (gf1 1222-1223, not 1245). The glass
   shader (`PS_AlphaTransmission_dc8b9b7f`) reads a 480x272 R32F
@@ -79,9 +93,19 @@ Tools added (diagnostics builds):
   a box of every traced texture after every draw/dispatch,
   `traceboxes-<frame>.bin` (records: seq, resource, list, x, y, w, h, pitch,
   format, rows), `TBOX <seq>` lines in the ops listing; VICTORY_TRACE_FORMAT
-  limits to one format. Analysis: job tmp tbox.py (copied to
-  linux/check/picture/tbox.py). CAVEAT: see below, results were unreliable
-  until the per-frame buffer fix.
+  limits to one format. Analysis: linux/check/picture/tbox.py (NAMES=<file
+  of "hash name" lines>). Each traced frame has its own read-back buffer,
+  written out four presents later (one shared buffer was overwritten under
+  late lists: early results were garbage). Order snapshots by their list's
+  SUBMIT line, not by seq (lists record in parallel).
+- `VICTORY_TRACE_AFTER=1` (+ VICTORY_TRACE_TARGET, _FORMAT, `VICTORY_TRACE_MAX`
+  (600)): whole-texture snapshots after every draw/dispatch of the lists
+  that bound the texture themselves (`trace-<frame>-<seq>-<res>-...raw`,
+  `TRACE <seq> of <res>` in the listing). This found the forward pass above.
+- Shader names: `strings -n 8 logs/shaders/<hash>.<stage>.cdxil | grep -E
+  '^(CS|PS|VS|MS)_'`; a names file of all saved ones is quick to build.
+  Disassembly: `victory-sandbox exec proton run 'Z:\victory\victory.exe'
+  shader-info --disasm 'Z:\victory\logs\shaders\<hash>.<stage>.cdxil'`.
 - Ops listing: targets carry `mem <title address>`; clears listed as
   `CLEAR RTV <res> <w>x<h> f<fmt> color [...] bits [...]`.
 - `VICTORY_HEAP_AUDIT=1` (+ `VICTORY_HEAP_AUDIT_DIM=<w>x<h>`): at listed

@@ -1080,8 +1080,6 @@ fn trace_size() -> Option<(u64, u32)> {
 /// Before a draw or dispatch that writes `resource` ([`TRACE`]).
 #[cfg(feature = "diagnostics")]
 pub(crate) fn trace_before(list: &crate::host::HostList, resource: crate::object::This) {
-    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-    static SEQ: AtomicU64 = AtomicU64::new(0);
     let Some((w, h)) = trace_size() else { return };
     let frame = crate::queue::presented() + 1;
     if resource.is_null() || !listed(frame) {
@@ -1093,33 +1091,73 @@ pub(crate) fn trace_before(list: &crate::host::HostList, resource: crate::object
     if d.Width != w || d.Height != h || d.SampleDesc.Count > 1 || d.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D {
         return;
     }
+    // (`VICTORY_TRACE_FORMAT=<dxgi format>`: only textures of it.)
+    static FORMAT: std::sync::OnceLock<Option<i32>> = std::sync::OnceLock::new();
+    let only = *FORMAT.get_or_init(|| std::env::var("VICTORY_TRACE_FORMAT").ok().and_then(|v| v.trim().parse().ok()));
+    if only.is_some_and(|f| f != d.Format.0) {
+        return;
+    }
     if trace_box().is_some() {
-        // (`VICTORY_TRACE_FORMAT=<dxgi format>`: only textures of it.)
-        static FORMAT: std::sync::OnceLock<Option<i32>> = std::sync::OnceLock::new();
-        let only = *FORMAT.get_or_init(|| std::env::var("VICTORY_TRACE_FORMAT").ok().and_then(|v| v.trim().parse().ok()));
-        if only.is_some_and(|f| f != d.Format.0) {
-            return;
-        }
         box_seen(resource, frame);
         return;
     }
-    if TRACE.lock().unwrap_or_else(|e| e.into_inner()).len() >= 600 {
+    // (`VICTORY_TRACE_MAX=<n>` snapshots a frame at most; 600.)
+    static MAX: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let max = *MAX.get_or_init(|| std::env::var("VICTORY_TRACE_MAX").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(600));
+    if TRACE.lock().unwrap_or_else(|e| e.into_inner()).len() >= max {
+        return;
+    }
+    if after_mode() {
+        let mut lists = AFTER_LISTS.lock().unwrap_or_else(|e| e.into_inner());
+        let key = (std::ptr::from_ref(list) as usize, resource as usize);
+        if lists.0 != frame {
+            *lists = (frame, Vec::new());
+        }
+        if !lists.1.contains(&key) {
+            lists.1.push(key);
+        }
+        return;
+    }
+    snapshot(list, resource, frame, &copy.texture, [d.Width, u64::from(d.Height)]);
+}
+
+/// The (list, texture) pairs of [`after_mode`] this frame: textures of the
+/// traced size a list bound as targets or unordered views itself.
+#[cfg(feature = "diagnostics")]
+static AFTER_LISTS: std::sync::Mutex<(u64, Vec<(usize, usize)>)> = std::sync::Mutex::new((0, Vec::new()));
+
+/// `VICTORY_TRACE_AFTER=1`: the whole-texture snapshots are taken after
+/// every draw and dispatch (of the textures of the traced size seen this
+/// frame), not before the ones that bind them.
+#[cfg(feature = "diagnostics")]
+fn after_mode() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_TRACE_AFTER").is_some_and(|v| v == "1"))
+}
+
+/// One whole-texture snapshot into the trace ([`TRACE`]).
+#[cfg(feature = "diagnostics")]
+fn snapshot(list: &crate::host::HostList, resource: crate::object::This, frame: u64, texture: &ID3D12Resource, size: [u64; 2]) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    static MAX: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let max = *MAX.get_or_init(|| std::env::var("VICTORY_TRACE_MAX").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(600));
+    if TRACE.lock().unwrap_or_else(|e| e.into_inner()).len() >= max {
         return;
     }
     let Some(host) = crate::host::host() else { return };
     crate::list::ensure_state(list, resource, 0x800);
-    let Some((buffer, footprint)) = read_back(&host.device, &list.list, &copy.texture) else { return };
+    let Some((buffer, footprint)) = read_back(&host.device, &list.list, texture) else { return };
     list.keep(&buffer);
     let seq = SEQ.fetch_add(1, Relaxed);
     list.note_op(|| format!("TRACE {seq} of {resource:?}"));
-    TRACE.lock().unwrap_or_else(|e| e.into_inner()).push((frame, seq, resource as usize, buffer, footprint, [d.Width, u64::from(d.Height)]));
+    TRACE.lock().unwrap_or_else(|e| e.into_inner()).push((frame, seq, resource as usize, buffer, footprint, size));
 }
 
 /// At the present of a listed frame, after its submissions ran: the
 /// snapshots written out ([`trace_before`]).
 #[cfg(feature = "diagnostics")]
 pub(crate) fn trace_flush() {
-    trace_boxes_flush();
     let taken = std::mem::take(&mut *TRACE.lock().unwrap_or_else(|e| e.into_inner()));
     let Some(folder) = folder() else { return };
     for (frame, seq, resource, buffer, footprint, [w, h]) in taken {
@@ -1166,7 +1204,10 @@ fn trace_box() -> Option<&'static [[u32; 4]]> {
 }
 
 /// The traced textures seen this frame, and the boxes taken: (seq,
-/// resource, list, footprint at its offset).
+/// resource, list, box origin, footprint at its offset), into a buffer of
+/// this frame's own; frames done taking wait in `pending` until their lists
+/// have surely run (a list recorded in a frame can run after its present:
+/// one buffer for all frames was overwritten under late lists).
 #[cfg(feature = "diagnostics")]
 struct Boxes {
     frame: u64,
@@ -1174,11 +1215,18 @@ struct Boxes {
     taken: Vec<(u64, usize, usize, [u32; 2], D3D12_PLACED_SUBRESOURCE_FOOTPRINT)>,
     buffer: Option<ID3D12Resource>,
     used: u64,
+    pending: Vec<(u64, ID3D12Resource, Vec<(u64, usize, usize, [u32; 2], D3D12_PLACED_SUBRESOURCE_FOOTPRINT)>)>,
 }
 
 #[cfg(feature = "diagnostics")]
-static BOXES: std::sync::Mutex<Boxes> =
-    std::sync::Mutex::new(Boxes { frame: 0, seen: Vec::new(), taken: Vec::new(), buffer: None, used: 0 });
+static BOXES: std::sync::Mutex<Boxes> = std::sync::Mutex::new(Boxes {
+    frame: 0,
+    seen: Vec::new(),
+    taken: Vec::new(),
+    buffer: None,
+    used: 0,
+    pending: Vec::new(),
+});
 
 #[cfg(feature = "diagnostics")]
 const BOX_BYTES: u64 = 256 << 20;
@@ -1188,6 +1236,13 @@ const BOX_BYTES: u64 = 256 << 20;
 fn box_seen(resource: crate::object::This, frame: u64) {
     let mut boxes = BOXES.lock().unwrap_or_else(|e| e.into_inner());
     if boxes.frame != frame {
+        // The frame before is done taking: its buffer waits for its lists.
+        let taken = std::mem::take(&mut boxes.taken);
+        if let Some(buffer) = boxes.buffer.take() {
+            let before = boxes.frame;
+            boxes.pending.push((before, buffer, taken));
+        }
+        boxes.used = 0;
         boxes.frame = frame;
         boxes.seen.clear();
     }
@@ -1201,8 +1256,29 @@ fn box_seen(resource: crate::object::This, frame: u64) {
 pub(crate) fn trace_after(list: &crate::host::HostList) {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
     static SEQ: AtomicU64 = AtomicU64::new(0);
-    let Some(areas) = trace_box() else { return };
     let frame = crate::queue::presented() + 1;
+    if after_mode() && trace_box().is_none() {
+        if !listed(frame) {
+            return;
+        }
+        let me = std::ptr::from_ref(list) as usize;
+        let seen: Vec<usize> = {
+            let lists = AFTER_LISTS.lock().unwrap_or_else(|e| e.into_inner());
+            if lists.0 != frame {
+                return;
+            }
+            lists.1.iter().filter(|(l, _)| *l == me).map(|&(_, r)| r).collect()
+        };
+        for resource in seen {
+            if let Some(copy) = crate::resource::host_copy(resource as crate::object::This) {
+                // SAFETY: a live resource.
+                let d = unsafe { copy.texture.GetDesc() };
+                snapshot(list, resource as crate::object::This, frame, &copy.texture, [d.Width, u64::from(d.Height)]);
+            }
+        }
+        return;
+    }
+    let Some(areas) = trace_box() else { return };
     if !listed(frame) {
         return;
     }
@@ -1289,41 +1365,54 @@ pub(crate) fn trace_after(list: &crate::host::HostList) {
     }
 }
 
-/// At the present of a listed frame: the boxes written out ([`trace_after`]).
+/// At every present: the boxes of frames presented four or more frames ago
+/// written out ([`trace_after`]).
 #[cfg(feature = "diagnostics")]
-fn trace_boxes_flush() {
-    let (taken, buffer) = {
+pub(crate) fn trace_boxes_flush() {
+    let now = crate::queue::presented();
+    let ready: Vec<_> = {
         let mut boxes = BOXES.lock().unwrap_or_else(|e| e.into_inner());
-        boxes.used = 0;
-        (std::mem::take(&mut boxes.taken), boxes.buffer.clone())
-    };
-    let (Some(folder), Some(buffer)) = (folder(), buffer) else { return };
-    if taken.is_empty() {
-        return;
-    }
-    let frame = crate::queue::presented();
-    let mut data = std::ptr::null_mut();
-    // SAFETY: the copies ran (the frame's submissions finished).
-    unsafe {
-        if buffer.Map(0, None, Some(&mut data)).is_err() {
+        // A traced frame that has been presented is done taking.
+        if boxes.frame <= now && boxes.buffer.is_some() {
+            let taken = std::mem::take(&mut boxes.taken);
+            let frame = boxes.frame;
+            if let Some(buffer) = boxes.buffer.take() {
+                boxes.pending.push((frame, buffer, taken));
+            }
+            boxes.used = 0;
+        }
+        if boxes.pending.is_empty() {
             return;
         }
-        let mut out = Vec::new();
-        for (seq, resource, list, [x0, y0], footprint) in taken {
-            let f = footprint.Footprint;
-            let rows = std::slice::from_raw_parts(
-                data.cast::<u8>().add(footprint.Offset as usize),
-                f.RowPitch as usize * f.Height as usize,
-            );
-            out.extend_from_slice(&seq.to_le_bytes());
-            out.extend_from_slice(&(resource as u64).to_le_bytes());
-            out.extend_from_slice(&(list as u64).to_le_bytes());
-            for v in [x0, y0, f.Width, f.Height, f.RowPitch, f.Format.0 as u32] {
-                out.extend_from_slice(&v.to_le_bytes());
+        let (ready, wait): (Vec<_>, Vec<_>) = std::mem::take(&mut boxes.pending).into_iter().partition(|(f, ..)| *f + 4 <= now);
+        boxes.pending = wait;
+        ready
+    };
+    let Some(folder) = folder() else { return };
+    for (frame, buffer, taken) in ready {
+        let mut data = std::ptr::null_mut();
+        // SAFETY: the copies ran (four presents on); the mapping spans them.
+        unsafe {
+            if buffer.Map(0, None, Some(&mut data)).is_err() {
+                continue;
             }
-            out.extend_from_slice(rows);
+            let mut out = Vec::new();
+            for (seq, resource, list, [x0, y0], footprint) in taken {
+                let f = footprint.Footprint;
+                let rows = std::slice::from_raw_parts(
+                    data.cast::<u8>().add(footprint.Offset as usize),
+                    f.RowPitch as usize * f.Height as usize,
+                );
+                out.extend_from_slice(&seq.to_le_bytes());
+                out.extend_from_slice(&(resource as u64).to_le_bytes());
+                out.extend_from_slice(&(list as u64).to_le_bytes());
+                for v in [x0, y0, f.Width, f.Height, f.RowPitch, f.Format.0 as u32] {
+                    out.extend_from_slice(&v.to_le_bytes());
+                }
+                out.extend_from_slice(rows);
+            }
+            buffer.Unmap(0, None);
+            let _ = std::fs::write(folder.join(format!("traceboxes-{frame}.bin")), out);
         }
-        buffer.Unmap(0, None);
-        let _ = std::fs::write(folder.join(format!("traceboxes-{frame}.bin")), out);
     }
 }
