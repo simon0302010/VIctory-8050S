@@ -2692,6 +2692,21 @@ impl State {
                 }
             };
             let texture = crate::resource::host_resource(resource);
+            // A view placed, in another format, in the memory of a texture
+            // the host writes (`crate::resource::alias_of`): what it shows is
+            // copied from that texture by the lists that use it, when they
+            // close (`crate::texture::bindless_alias`); title memory there
+            // holds nothing the host's shaders wrote.
+            if placed.is_some()
+                && texture.is_some()
+                && crate::texture::bindless_alias_on()
+                && crate::resource::alias_of(resource).is_some()
+            {
+                crate::texture::bindless_alias(resource);
+                at_once();
+                host.texture_slot_done(index, write, None);
+                continue;
+            }
             let title_fills = texture.is_some_and(crate::texture::title_written);
             if !title_fills {
                 at_once();

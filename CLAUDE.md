@@ -5,7 +5,42 @@ to build, run and measure it, everything found so far (with numbers), the
 traps, and the plan. Keep it current: when something is found, measured or
 decided, update the relevant section here **and** the README, then commit.
 
-## 00000000000000. RESUME HERE (2026-11-30 evening): glass, what is left
+## 000000000000000. RESUME HERE (2026-11-30 late): glass sparkles, bisected
+
+Taps (VICTORY_CODE_PATCH, patches in linux/check/glass/patches, analysis
+chans.py / vals.py / maxs.py / e5.py / r11.py) on b37565055f2f7d3b, intro
+frames 1480/1520/1540. A tap that leaves from inside a branch needs
+`s_mov exec_lo, s62` first in the tail and `7510=bf810000` (s_endpgm before
+the tail), else "a hardware SGPR input" (the normal path reaches the tail
+without the tapped SGPRs); SOP2 s_bfe_u32 is op 0x27 (0x26 = s_mul_i32);
+descriptor address/format reads are refused by the translator.
+- **Light loop clean**: at its exit (0x5330) all sums v33-v41 finite in every
+  glass pixel (0 NaN, max ~1,900); loop range at entry (s68/s10/s70) sane.
+  The trap3/trap8 latches were INVERTED (VOP2 v_cndmask = vcc ? src1 : src0)
+  and a guard against empty light masks changed nothing: drop that theory.
+- **Reflection-probe sums clean** at 0x5e74 (0 NaN; some 1,000-5,000).
+- **Light-probe loop** (0x67c4-0x6c90) samples a bindless R9G9B9E5 view
+  (heap entry 819 or 889 by run) of a 2304x576 R32_UINT texture the
+  irradiance passes write (CS_Primary_SpatialFilter 27eda70a / ShadeCopy
+  4a1a6cda); scaled by s38 (8 in most draws): sampled light up to ~6,600
+  per texel, the source holds up to ~4,500 (32k texels >= 1,000, median 0):
+  the engine's own HDR light, very likely too bright without ray-traced
+  visibility (the irradiance cache's rays all miss). Weights (v12) normal,
+  no denormals (f32 MODE is not modelled; DXIL declares no denorm mode).
+- Bindless placed views over host-written targets are filled from title
+  memory (draw.rs heap pass); new switch `VICTORY_BINDLESS_ALIAS=1` copies
+  them from the target at the close of every list that used it. No
+  measurable change (A/B 2+2 runs): title memory there is near-current
+  (copy back). Kept off.
+- Unpatched baseline (base3, same frames): NaN 0/15/0 px, a green glass
+  object with ~800 px at 65,504 (1540). NaN is still not located: it is
+  NOT in the light-loop or reflection-probe sums at their exits.
+**Next:** tap between 0x6d54 and 0x7514 (light-probe result v62/v61/v60 at
+0x6d54, the s52 material path 0x6e0c-0x6e98, fog/final mix) in the frames
+where base3 had NaN; and compare the irradiance cache with RT on
+(VICTORY_BVH_BUILDER=1, slow) to see if the huge probe light goes.
+
+## 00000000000000. (2026-11-30 evening) glass, what is left
 
 User's task: fix the lighting so glass does not glow by itself; for all
 glass ("universal"), no workarounds. Keep going until fixed.

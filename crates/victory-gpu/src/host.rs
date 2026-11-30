@@ -6736,6 +6736,9 @@ impl HostList {
     pub(crate) fn close(&self) {
         let _closing = crate::timeline::span("closing a host list");
         self.twins_to_depth();
+        if crate::texture::bindless_alias_on() {
+            crate::texture::bindless_aliases(self);
+        }
         self.textures_back();
         let scratch = self.indirect_args.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some((scratch, _)) = scratch {
@@ -7773,6 +7776,16 @@ impl HostList {
     /// about `key` (a texture to bring up to date).
     pub(crate) fn first_use(&self, key: usize) -> bool {
         self.deferred().textures.insert(key)
+    }
+
+    /// Whether the list moved `resource`'s host copy to a state since the
+    /// reset (it used the texture).
+    pub(crate) fn touched(&self, resource: crate::object::This) -> bool {
+        let Some(copy) = crate::resource::made_copy(resource) else { return false };
+        self.states
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&(std::sync::Arc::as_ptr(&copy) as usize))
     }
 
     /// Whether `key` was asked about ([`HostList::first_use`]) since the

@@ -163,6 +163,61 @@ unsafe impl Sync for Through {}
 /// The copy buffers of [`alias`], by the placed view's texture.
 static THROUGH: Mutex<Option<HashMap<usize, Arc<Through>>>> = Mutex::new(None);
 
+/// Textures of views the title placed in the memory of a texture the host
+/// writes, in another format, that slots of the shader-visible heap show
+/// ([`bindless_alias`]).
+static BINDLESS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+/// Whether [`alias`] copies also serve views that shaders pick from the heap
+/// by index: `VICTORY_BINDLESS_ALIAS=1` (off by default: such slots show
+/// title memory, which the copy back of what the host wrote fills a frame
+/// late). Measured 2026-11-30 on the glass's light probes (2304x576
+/// R9G9B9E5 over R32_UINT, intro frames 1480-1540, two runs each): the
+/// texels the glass samples were alike with and without (max ~6,600 both
+/// ways), NaN/huge pixels on glass the same; frame time the same.
+pub(crate) fn bindless_alias_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_BINDLESS_ALIAS").is_some_and(|v| v == "1"))
+}
+
+/// `placed` (see [`alias`]) is shown by a slot of the shader-visible heap,
+/// which shaders pick by index: no list reads it through a table, so no
+/// reader brings it up to date. The lists that use its source do from now
+/// on, when they close ([`bindless_aliases`]).
+///
+/// The title packs the light of its probes as R9G9B9E5 into R32_UINT
+/// textures with compute shaders and samples them through R9G9B9E5 views by
+/// index (the glass's forward pass b37565055f2f7d3b: the light probes at
+/// heap entry 819/889, 2304x576).
+pub(crate) fn bindless_alias(placed: This) {
+    let mut all = BINDLESS.lock().unwrap_or_else(|e| e.into_inner());
+    if !all.contains(&(placed as usize)) {
+        all.push(placed as usize);
+        tracing::info!(
+            view = ?placed,
+            count = all.len(),
+            "a view the heap shows lies in the memory of a texture the host writes, in another format: the lists that use that texture copy it there when they close"
+        );
+    }
+}
+
+/// At the close of `list`: [`alias`] for every texture of [`bindless_alias`]
+/// whose source `list` used (wrote, most likely), so the lists after it read
+/// what it wrote. A list that only read the source copies the same texels
+/// again (a few MB, a handful of lists a frame).
+pub(crate) fn bindless_aliases(list: &HostList) {
+    // Under the lock: a texture leaves the list ([`forget`]) before it is
+    // freed. (`forget` takes it holding no other lock of this module.)
+    let all = BINDLESS.lock().unwrap_or_else(|e| e.into_inner());
+    for &placed in all.iter() {
+        let placed = placed as This;
+        let Some(source) = crate::resource::alias_of(placed) else { continue };
+        if list.touched(source) {
+            let _ = alias(list, placed, source);
+        }
+    }
+}
+
 /// Brings `placed`, the texture of a view the title placed in the memory
 /// of `source` in another format (`crate::resource::alias_of`), up to date
 /// with what the host wrote to `source`: the texels of every level and
@@ -668,6 +723,8 @@ pub(crate) fn forget(resource: usize) {
     if let Some(through) = through.as_mut() {
         through.remove(&resource);
     }
+    drop(through);
+    BINDLESS.lock().unwrap_or_else(|e| e.into_inner()).retain(|&p| p != resource);
 }
 
 /// Whether `resource`'s host copy takes its contents from title memory:
