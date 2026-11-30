@@ -424,6 +424,33 @@ fn note_before(index: u32, was: u64, by: &'static str) {
 /// a texture of that size is said, with the view (up to 400).
 #[cfg(feature = "diagnostics")]
 fn watch_dim(index: u32, view: &View, for_draw: bool, shown: u64, key: u64) {
+    // `VICTORY_WATCH_SLOTS=<i>,<i>...`: every making of those slots, with the whole view.
+    static SLOTS: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
+    let slots = SLOTS.get_or_init(|| {
+        std::env::var("VICTORY_WATCH_SLOTS").ok().map_or_else(Vec::new, |v| v.split(',').filter_map(|s| s.trim().parse().ok()).collect())
+    });
+    if slots.contains(&index) && shown != key {
+        static M: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        if M.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 200 {
+            let host = match view {
+                View::Shader(r, _) | View::Unordered(r, ..) => crate::resource::host_made(*r as crate::object::This).map(|t| {
+                    // SAFETY: a live resource.
+                    let d = unsafe { t.GetDesc() };
+                    (d.Width, d.Height, d.Format.0, d.Flags.0)
+                }),
+                View::Placed(_, r, d) => {
+                    let address = u64::from(d[10]) | u64::from(d[11]) << 32;
+                    crate::resource::texture_at_made(address, r).and_then(|t| crate::resource::host_made(t)).map(|t| {
+                        // SAFETY: a live resource.
+                        let d = unsafe { t.GetDesc() };
+                        (d.Width, d.Height, d.Format.0, d.Flags.0)
+                    })
+                }
+                _ => None,
+            };
+            tracing::warn!(index, for_draw, frame = crate::frame::current(), host = ?host, "a watched slot is made: {view:?}");
+        }
+    }
     static DIM: std::sync::OnceLock<Option<(u64, u32)>> = std::sync::OnceLock::new();
     let Some((w, h)) = *DIM.get_or_init(|| {
         let v = std::env::var("VICTORY_WATCH_DIM").ok()?;
