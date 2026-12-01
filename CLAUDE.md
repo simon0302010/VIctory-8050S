@@ -69,6 +69,12 @@ the user.** Stop guessing; trace a frame where it shows.
   17:55:05 UTC (log silent after it, memory sampler kept going, available
   ~1.6 GB, no amdgpu error); F8 was never pressed, so not the capture.
   User: stop for now. Freeze not analysed (perf dumps in logs/burst2/perf).
+  Run burst3 (user, F8 at frame 4693): no crash (available >= 3.1 GB), but
+  4694/4695 cut at 1 GB: the albedo (f27) was copied after each of the
+  hundreds of G-buffer draws (291 snapshots in 4695, all f27, the lighting
+  never reached). Fixed (built, not run): `VICTORY_TRACE_ONCE` (burst: 27)
+  = such targets are copied once when a list stops drawing into them
+  (set_targets or HostList::close, `capture::list_closing`).
 - Step 2 (unattended first, no user time): bench-city.sh night spawn with
   BENCH_DRIVE=80-200:W reproduces the black blotches (runs cityblack,
   citytrace); trace a stretch of frames with a still-ish camera, find a

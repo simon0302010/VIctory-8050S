@@ -80,9 +80,10 @@ fn key_frames() -> u64 {
 /// every draw and dispatch ([`after_mode`]) of the 1280x720 lit scene
 /// (RGBA16F, format 10) and the albedo G-buffer (format 27), unless
 /// `VICTORY_TRACE_TARGET` / `VICTORY_TRACE_FORMAT` name others; the key
-/// captures 3 frames in a row. Snapshots after a draw are of its targets,
-/// after a dispatch of the list's unordered views, within a budget
-/// ([`budget`]). Each frame's snapshots are written at its
+/// captures 3 frames in a row. Snapshots after a draw are of its targets
+/// (the albedo once per stretch of a list drawing into it,
+/// [`once_formats`]), after a dispatch of the list's unordered views,
+/// within a budget ([`budget`]). Each frame's snapshots are written at its
 /// present after the card ran them, a snapshot equal to the one before it
 /// of the same texture only as a line in `trace-<frame>-same.txt`. For a
 /// glitch that lasts a frame or two (the black flicker): the pass that
@@ -1232,14 +1233,65 @@ pub(crate) fn trace_before(list: &crate::host::HostList, resource: crate::object
 static AFTER_LISTS: std::sync::Mutex<(u64, Vec<(usize, usize, bool)>)> = std::sync::Mutex::new((0, Vec::new()));
 
 /// `list` sets its render targets anew: the ones before are not written by
-/// its next draws ([`AFTER_LISTS`]).
+/// its next draws ([`AFTER_LISTS`]); those of [`once_formats`] drawn into
+/// since their last snapshot are snapshotted now.
 #[cfg(feature = "diagnostics")]
 pub(crate) fn targets_set(list: &crate::host::HostList) {
     if !after_mode() || !listed(crate::queue::presented() + 1) {
         return;
     }
     let me = std::ptr::from_ref(list) as usize;
+    once_out(list);
     AFTER_LISTS.lock().unwrap_or_else(|e| e.into_inner()).1.retain(|&(l, _, uav)| l != me || uav);
+}
+
+/// A host list is closing: targets of [`once_formats`] it drew into since
+/// their last snapshot are snapshotted.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn list_closing(list: &crate::host::HostList) {
+    if !after_mode() || PENDING.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+        return;
+    }
+    once_out(list);
+}
+
+/// `VICTORY_TRACE_ONCE=<format>[,<format>...]`: render targets of these
+/// formats are not snapshotted after every draw but once when a list stops
+/// drawing into them (sets other targets, or closes): the albedo G-buffer
+/// is drawn by hundreds of material draws a frame, each snapshot 3.7 MB
+/// (the per-frame budget went to them before the lighting was reached).
+/// With [`burst`] 27 unless named.
+#[cfg(feature = "diagnostics")]
+fn once_formats() -> &'static [i32] {
+    static F: std::sync::OnceLock<Vec<i32>> = std::sync::OnceLock::new();
+    F.get_or_init(|| match std::env::var("VICTORY_TRACE_ONCE") {
+        Ok(v) => v.split(',').filter_map(|f| f.trim().parse().ok()).collect(),
+        Err(_) if burst() => vec![27],
+        Err(_) => Vec::new(),
+    })
+}
+
+/// (list, texture) of [`once_formats`] drawn into since their last snapshot.
+#[cfg(feature = "diagnostics")]
+static PENDING: std::sync::Mutex<Vec<(usize, usize)>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(feature = "diagnostics")]
+fn once_out(list: &crate::host::HostList) {
+    let me = std::ptr::from_ref(list) as usize;
+    let due: Vec<usize> = {
+        let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+        let due = pending.iter().filter(|p| p.0 == me).map(|p| p.1).collect();
+        pending.retain(|p| p.0 != me);
+        due
+    };
+    let frame = crate::queue::presented() + 1;
+    for resource in due {
+        if let Some(copy) = crate::resource::host_copy(resource as crate::object::This) {
+            // SAFETY: a live resource.
+            let d = unsafe { copy.texture.GetDesc() };
+            snapshot(list, resource as crate::object::This, frame, &copy.texture, [d.Width, u64::from(d.Height)]);
+        }
+    }
 }
 
 /// Snapshots taken of a frame so far, their bytes, and whether some were
@@ -1531,6 +1583,13 @@ pub(crate) fn trace_after(list: &crate::host::HostList, p: Option<&crate::pipeli
             if let Some(copy) = crate::resource::host_copy(resource as crate::object::This) {
                 // SAFETY: a live resource.
                 let d = unsafe { copy.texture.GetDesc() };
+                if draw && trace_only().is_none() && once_formats().contains(&d.Format.0) {
+                    let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+                    if !pending.contains(&(me, resource)) {
+                        pending.push((me, resource));
+                    }
+                    continue;
+                }
                 snapshot(list, resource as crate::object::This, frame, &copy.texture, [d.Width, u64::from(d.Height)]);
                 // (Before a draw (`VICTORY_TRACE_ONLY`) the draw writes it
                 // next: back to a target, not left a copy's source.)

@@ -6758,6 +6758,8 @@ impl HostList {
 
     pub(crate) fn close(&self) {
         let _closing = crate::timeline::span("closing a host list");
+        #[cfg(feature = "diagnostics")]
+        crate::capture::list_closing(self);
         self.twins_to_depth();
         if crate::texture::bindless_alias_on() {
             crate::texture::bindless_aliases(self);
