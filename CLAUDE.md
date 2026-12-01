@@ -46,6 +46,16 @@ the user.** Stop guessing; trace a frame where it shows.
   pass turning the black/fine mask dark, per texture; BOX=, DARK=, RES=).
   The experiments (probe cap, RT resolve) were put in `git stash` so
   the build is main + the tool; `git stash pop` brings them back.
+  **First use FAILED (run burst1, user's save, store interior, 2026-12-01):**
+  F8 at frame 2184; 2184 partial (10 snapshots), 2185 whole (581, 2.3 GB),
+  2186 hit TRACE_MAX 600 (pass list cut) and then the card was lost:
+  MemAvailable fell to 130 MB, kernel "Not enough memory for command
+  submission", device removed; the desktop's GPU clients (Hyprland, browser,
+  terminals) were reset too. No valid black/fine pair (2186 incomplete).
+  **Do not use the burst as it is.** Before the next try: snapshot only
+  after ops that bind the texture for writing (target/UAV; most of the 600
+  are unchanged copies held in read-back memory), a byte budget per frame
+  far below free RAM, 2-3 frames, and free each frame's buffers at once.
 - Step 2 (unattended first, no user time): bench-city.sh night spawn with
   BENCH_DRIVE=80-200:W reproduces the black blotches (runs cityblack,
   citytrace); trace a stretch of frames with a still-ish camera, find a
