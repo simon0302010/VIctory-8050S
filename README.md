@@ -197,6 +197,11 @@ What was found on the way, measured:
   the title's ray-traced passes (`CS_RTDistantShadowTrace*`,
   `CS_RaytraceShadows_Mixed`), whose rays all miss here. Needs working ray
   tracing, like the glass flares.
+- **Disco sparkles on glass**: DIRTY FIX (default, `VICTORY_GLASS_DIRTY_FIX=0`
+  turns it off): the glass shader runs without its reflection probes, spot and
+  point lights and light-probe light, the three parts found to make them (glass
+  is darker). Each reads what the ray-traced passes make; the real fix is
+  working ray tracing.
 - **Glass flares**: the probe lighting the glass reflects is far too bright
   because every probe ray misses without built ray-tracing structures; the
   glass shader itself computes right.

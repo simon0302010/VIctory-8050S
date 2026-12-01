@@ -181,7 +181,7 @@ pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
     let translate = |c: &[u8]| victory_shader::emit::translate(c).map_err(|e| e.to_string());
     if let Some(words) = code_patch(container) {
         // Not cached: the entry is keyed by the container as the title gave it.
-        tracing::warn!(words = words.len(), "VICTORY_CODE_PATCH: a shader translated with its code changed");
+        tracing::info!(words = words.len(), "a shader translated with its code changed (VICTORY_CODE_PATCH or the glass DIRTY FIX)");
         return victory_shader::native::with_code_patch(words, || translate(container));
     }
     match CACHE.get() {
@@ -189,6 +189,18 @@ pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
         None => translate(container),
     }
 }
+
+/// DIRTY FIX for the "disco" sparkles on glass (user-confirmed, intro,
+/// 2026-12-01): in the forward glass shader b37565055f2f7d3b the reflection-
+/// probe loop is skipped (0x572c: branch to 0x5e70), spot and point lights
+/// contribute nothing (v95 = 0 at 0x38bc and 0x3e20) and the light-probe
+/// result is zero (v62/v61/v60 at 0x6d48). Every one of those reads inputs
+/// the ray-traced passes make (probe light seeing the sky, lamps without
+/// their ray-traced shadows); the real fix is working ray tracing. Glass is
+/// darker with it. Used when VICTORY_CODE_PATCH is unset;
+/// `VICTORY_GLASS_DIRTY_FIX=0` turns it off.
+const GLASS_DIRTY_FIX: &str =
+    "b37565055f2f7d3b:572c=bf8201d0/38bc=7ebe0280/3e20=7ebe0280/6d48=7e7c0280,7e7a0280,7e780280";
 
 /// `VICTORY_CODE_PATCH=<hash>:<offset>=<word>[,<word>...][/<offset>=...]`
 /// (diagnostics; offsets and words in hex, byte offsets into the pixel
@@ -198,7 +210,15 @@ fn code_patch(container: &[u8]) -> Option<Vec<(usize, u32)>> {
     static PATCH: std::sync::OnceLock<Option<(String, Vec<(usize, u32)>)>> = std::sync::OnceLock::new();
     let (hash, words) = PATCH
         .get_or_init(|| {
-            let value = std::env::var("VICTORY_CODE_PATCH").ok()?;
+            let value = std::env::var("VICTORY_CODE_PATCH").ok().or_else(|| {
+                (std::env::var("VICTORY_GLASS_DIRTY_FIX").map_or(true, |v| v != "0")).then(|| {
+                    tracing::info!(
+                        "DIRTY FIX: the glass shader b37565055f2f7d3b runs without its reflection probes, spot and \
+                         point lights and light-probe light (the disco sparkles; VICTORY_GLASS_DIRTY_FIX=0 turns it off)"
+                    );
+                    GLASS_DIRTY_FIX.to_owned()
+                })
+            })?;
             let (hash, rest) = value.split_once(':')?;
             let mut words = Vec::new();
             for part in rest.split('/').filter(|p| !p.is_empty()) {
