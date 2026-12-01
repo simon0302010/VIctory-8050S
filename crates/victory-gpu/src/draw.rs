@@ -1206,7 +1206,12 @@ impl State {
         });
         let now = (keys, dsv.as_ref().map(|(texture, record)| (texture.as_raw() as usize, record.key())));
         static CACHE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        #[cfg(feature = "diagnostics")]
+        let traced = crate::capture::tracing_now();
+        #[cfg(not(feature = "diagnostics"))]
+        let traced = false;
         if *CACHE.get_or_init(|| std::env::var("VICTORY_BIND_CACHE").map_or(true, |v| v != "0"))
+            && !traced
             && self.host_targets.as_ref() == Some(&now)
         {
             return;

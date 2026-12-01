@@ -16,18 +16,23 @@ pub(crate) fn folder() -> Option<&'static PathBuf> {
         .as_ref()
 }
 
-/// Frames listed in `VICTORY_CAPTURE_FRAMES` (comma-separated): saved
-/// too, and their draws traced at debug level.
+/// Frames listed in `VICTORY_CAPTURE_FRAMES` (comma-separated; `a-b` is
+/// every frame from a to b): saved too, and their draws traced at debug
+/// level.
 pub(crate) fn listed(n: u64) -> bool {
-    static LIST: std::sync::OnceLock<Vec<u64>> = std::sync::OnceLock::new();
+    static LIST: std::sync::OnceLock<Vec<(u64, u64)>> = std::sync::OnceLock::new();
     let named = LIST
         .get_or_init(|| {
             let list = std::env::var("VICTORY_CAPTURE_FRAMES").unwrap_or_default();
             list.split(',')
-                .filter_map(|f| f.trim().parse().ok())
+                .filter_map(|f| match f.trim().split_once('-') {
+                    Some((a, b)) => Some((a.trim().parse().ok()?, b.trim().parse().ok()?)),
+                    None => f.trim().parse().ok().map(|n| (n, n)),
+                })
                 .collect()
         })
-        .contains(&n);
+        .iter()
+        .any(|&(a, b)| (a..=b).contains(&n));
     // `VICTORY_CAPTURE_WORLD`: also the 2nd and the 6th frame after the first
     // one that ran 500 draws or more (a title's first 3D frames: their
     // numbers depend on how long the menus were shown), and the 30th and
@@ -51,13 +56,53 @@ pub(crate) fn listed(n: u64) -> bool {
     named
         || first != u64::MAX && ([2, 6, 30, 80].contains(&after) || also.contains(&after))
         || bake_frame(n)
-        || (key..key.saturating_add(KEY_FRAMES)).contains(&n)
+        || (key..key.saturating_add(key_frames())).contains(&n)
 }
 
 /// First frame of the capture the key asked for ([`key_poll`]): none yet.
 static KEY_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
-/// Frames one press captures.
-const KEY_FRAMES: u64 = 2;
+
+/// Frames one press captures: `VICTORY_CAPTURE_KEY_FRAMES`, else 8 with
+/// [`burst`] and 2 without.
+fn key_frames() -> u64 {
+    static N: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("VICTORY_CAPTURE_KEY_FRAMES")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .filter(|&n| n > 0)
+            .unwrap_or(if burst() { 8 } else { 2 })
+    })
+}
+
+/// `VICTORY_CAPTURE_BURST=1`: the captured frames (the capture key's, and
+/// `VICTORY_CAPTURE_FRAMES`) are traced pass by pass: whole snapshots after
+/// every draw and dispatch ([`after_mode`]) of the 1280x720 lit scene
+/// (RGBA16F, format 10) and the albedo G-buffer (format 27), unless
+/// `VICTORY_TRACE_TARGET` / `VICTORY_TRACE_FORMAT` name others; the key
+/// captures 8 frames in a row. Each frame's snapshots are written at its
+/// present after the card ran them, a snapshot equal to the one before it
+/// of the same texture only as a line in `trace-<frame>-same.txt`. For a
+/// glitch that lasts a frame or two (the black flicker): the pass that
+/// makes it, in the frame that has it.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn burst() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_CAPTURE_BURST").is_some_and(|v| v == "1"))
+}
+
+#[cfg(not(feature = "diagnostics"))]
+fn burst() -> bool {
+    false
+}
+
+/// A frame whose passes are traced is being recorded: targets are bound at
+/// every draw (a snapshot leaves a target a copy's source, so the bind
+/// cache must not skip moving it back).
+#[cfg(feature = "diagnostics")]
+pub(crate) fn tracing_now() -> bool {
+    trace_size().is_some() && trace_box().is_none() && listed(crate::queue::presented() + 1)
+}
 
 /// `VICTORY_CAPTURE_KEY=<virtual key code>` (decimal or 0x hex; 0x77 = F8)
 /// with a capture folder: a press, with the game's window in front, lists
@@ -98,11 +143,11 @@ pub(crate) fn key_poll(presented: u64) {
     // Frames already recording are part-listed: from the second after on.
     let at = presented + 3;
     let was = KEY_AT.load(Relaxed);
-    if was != u64::MAX && at < was.saturating_add(KEY_FRAMES) + 30 {
+    if was != u64::MAX && at < was.saturating_add(key_frames()) + 30 {
         return; // one capture at a time, and not more often than every 30 frames
     }
     KEY_AT.store(at, Relaxed);
-    tracing::warn!(from = at, frames = KEY_FRAMES, "the capture key was pressed: these frames are captured");
+    tracing::warn!(from = at, frames = key_frames(), "the capture key was pressed: these frames are captured");
 }
 
 /// `VICTORY_DUMP_BAKES=1`: the first 8 frames with a draw of the title's
@@ -1126,7 +1171,9 @@ static TRACE: std::sync::Mutex<Vec<(u64, u64, usize, ID3D12Resource, D3D12_PLACE
 fn trace_size() -> Option<(u64, u32)> {
     static SIZE: std::sync::OnceLock<Option<(u64, u32)>> = std::sync::OnceLock::new();
     *SIZE.get_or_init(|| {
-        let v = std::env::var("VICTORY_TRACE_TARGET").ok()?;
+        let Ok(v) = std::env::var("VICTORY_TRACE_TARGET") else {
+            return burst().then_some((1280, 720));
+        };
         let (w, h) = v.trim().split_once('x')?;
         Some((w.parse().ok()?, h.parse().ok()?))
     })
@@ -1146,10 +1193,15 @@ pub(crate) fn trace_before(list: &crate::host::HostList, resource: crate::object
     if d.Width != w || d.Height != h || d.SampleDesc.Count > 1 || d.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D {
         return;
     }
-    // (`VICTORY_TRACE_FORMAT=<dxgi format>`: only textures of it.)
-    static FORMAT: std::sync::OnceLock<Option<i32>> = std::sync::OnceLock::new();
-    let only = *FORMAT.get_or_init(|| std::env::var("VICTORY_TRACE_FORMAT").ok().and_then(|v| v.trim().parse().ok()));
-    if only.is_some_and(|f| f != d.Format.0) {
+    // (`VICTORY_TRACE_FORMAT=<dxgi format>[,<format>...]`: only textures of
+    // those; with [`burst`] 10 and 27 unless named.)
+    static FORMAT: std::sync::OnceLock<Vec<i32>> = std::sync::OnceLock::new();
+    let only = FORMAT.get_or_init(|| match std::env::var("VICTORY_TRACE_FORMAT") {
+        Ok(v) => v.split(',').filter_map(|f| f.trim().parse().ok()).collect(),
+        Err(_) if burst() => vec![10, 27],
+        Err(_) => Vec::new(),
+    });
+    if !only.is_empty() && !only.contains(&d.Format.0) {
         return;
     }
     if trace_box().is_some() {
@@ -1196,7 +1248,7 @@ pub(crate) fn trace_only() -> Option<&'static str> {
 #[cfg(feature = "diagnostics")]
 fn after_mode() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_TRACE_AFTER").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| std::env::var_os("VICTORY_TRACE_AFTER").is_some_and(|v| v == "1") || burst())
 }
 
 /// One whole-texture snapshot into the trace ([`TRACE`]).
@@ -1218,32 +1270,85 @@ fn snapshot(list: &crate::host::HostList, resource: crate::object::This, frame: 
     TRACE.lock().unwrap_or_else(|e| e.into_inner()).push((frame, seq, resource as usize, buffer, footprint, size));
 }
 
-/// At the present of a listed frame, after its submissions ran: the
-/// snapshots written out ([`trace_before`]).
+/// At the present of a listed frame: the snapshots of the frames presented
+/// so far written out ([`trace_before`]), after the card ran everything
+/// given to it (snapshots of the next frame, whose lists are being
+/// recorded meanwhile, wait for its present). A snapshot equal to the
+/// last written one of the same texture in the frame (in the order taken)
+/// is not written again: `trace-<frame>-same.txt` has `<seq> <resource>
+/// <seq of the equal one>` for it.
 #[cfg(feature = "diagnostics")]
 pub(crate) fn trace_flush() {
-    let taken = std::mem::take(&mut *TRACE.lock().unwrap_or_else(|e| e.into_inner()));
+    let now = crate::queue::presented();
+    let taken: Vec<_> = {
+        let mut all = TRACE.lock().unwrap_or_else(|e| e.into_inner());
+        if all.is_empty() {
+            return;
+        }
+        let (ready, later) = std::mem::take(&mut *all).into_iter().partition(|t| t.0 <= now);
+        *all = later;
+        ready
+    };
+    if taken.is_empty() {
+        return;
+    }
+    // Every submission so far has run once a list of ours behind them has.
+    if let Some(host) = crate::host::host()
+        && let Ok(list) = host.new_list()
+    {
+        list.close();
+        host.execute(&[&list]);
+    }
     let Some(folder) = folder() else { return };
+    let mut taken = taken;
+    taken.sort_by_key(|t| (t.0, t.1));
+    let (mut written, mut same, mut bytes) = (0usize, 0usize, 0u64);
+    // Per (frame, resource): the last written snapshot's seq and hash.
+    let mut last: std::collections::HashMap<(u64, usize), (u64, u64)> = std::collections::HashMap::new();
+    let mut same_lines: std::collections::BTreeMap<u64, String> = std::collections::BTreeMap::new();
     for (frame, seq, resource, buffer, footprint, [w, h]) in taken {
         let f = footprint.Footprint;
         let mut data = std::ptr::null_mut();
-        // SAFETY: the copy ran (the frame's submissions finished); the
+        // SAFETY: the copy ran (the card ran every submission above); the
         // mapping spans the footprint's rows.
         unsafe {
             if buffer.Map(0, None, Some(&mut data)).is_err() {
                 continue;
             }
             let rows = std::slice::from_raw_parts(data.cast::<u8>(), f.RowPitch as usize * f.Height as usize);
+            let hash = {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                rows.hash(&mut h);
+                h.finish()
+            };
+            if let Some(&(was, was_hash)) = last.get(&(frame, resource))
+                && was_hash == hash
+            {
+                same += 1;
+                let line = same_lines.entry(frame).or_default();
+                line.push_str(&format!("{seq} {resource:#x} {was}\n"));
+                buffer.Unmap(0, None);
+                continue;
+            }
+            last.insert((frame, resource), (seq, hash));
             let mut out = Vec::with_capacity(16 + rows.len());
             for v in [f.Width, f.Height, f.RowPitch, f.Format.0 as u32] {
                 out.extend_from_slice(&v.to_le_bytes());
             }
             out.extend_from_slice(rows);
             let name = format!("trace-{frame}-{seq:04}-{resource:#x}-{w}x{h}-f{}.raw", f.Format.0);
-            let _ = std::fs::write(folder.join(name), out);
+            if std::fs::write(folder.join(name), &out).is_ok() {
+                written += 1;
+                bytes += out.len() as u64;
+            }
             buffer.Unmap(0, None);
         }
     }
+    for (frame, lines) in &same_lines {
+        let _ = std::fs::write(folder.join(format!("trace-{frame}-same.txt")), lines);
+    }
+    tracing::info!(frame = now, written, same, mb = bytes >> 20, "pass-by-pass snapshots written");
 }
 
 /// `VICTORY_TRACE_BOX=<x>,<y>,<w>,<h>[,<x>,...]` (one or more boxes) with `VICTORY_TRACE_TARGET` and
