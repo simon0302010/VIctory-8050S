@@ -71,7 +71,7 @@ fn key_frames() -> u64 {
             .ok()
             .and_then(|v| v.trim().parse().ok())
             .filter(|&n| n > 0)
-            .unwrap_or(if burst() { 8 } else { 2 })
+            .unwrap_or(if burst() { 3 } else { 2 })
     })
 }
 
@@ -80,7 +80,9 @@ fn key_frames() -> u64 {
 /// every draw and dispatch ([`after_mode`]) of the 1280x720 lit scene
 /// (RGBA16F, format 10) and the albedo G-buffer (format 27), unless
 /// `VICTORY_TRACE_TARGET` / `VICTORY_TRACE_FORMAT` name others; the key
-/// captures 8 frames in a row. Each frame's snapshots are written at its
+/// captures 3 frames in a row. Snapshots after a draw are of its targets,
+/// after a dispatch of the list's unordered views, within a budget
+/// ([`budget`]). Each frame's snapshots are written at its
 /// present after the card ran them, a snapshot equal to the one before it
 /// of the same texture only as a line in `trace-<frame>-same.txt`. For a
 /// glitch that lasts a frame or two (the black flicker): the pass that
@@ -1179,9 +1181,10 @@ fn trace_size() -> Option<(u64, u32)> {
     })
 }
 
-/// Before a draw or dispatch that writes `resource` ([`TRACE`]).
+/// Before a draw or dispatch that writes `resource` ([`TRACE`]): bound as
+/// a render target (`uav` false) or an unordered view.
 #[cfg(feature = "diagnostics")]
-pub(crate) fn trace_before(list: &crate::host::HostList, resource: crate::object::This) {
+pub(crate) fn trace_before(list: &crate::host::HostList, resource: crate::object::This, uav: bool) {
     let Some((w, h)) = trace_size() else { return };
     let frame = crate::queue::presented() + 1;
     if resource.is_null() || !listed(frame) {
@@ -1208,15 +1211,9 @@ pub(crate) fn trace_before(list: &crate::host::HostList, resource: crate::object
         box_seen(resource, frame);
         return;
     }
-    // (`VICTORY_TRACE_MAX=<n>` snapshots a frame at most; 600.)
-    static MAX: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    let max = *MAX.get_or_init(|| std::env::var("VICTORY_TRACE_MAX").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(600));
-    if TRACE.lock().unwrap_or_else(|e| e.into_inner()).len() >= max {
-        return;
-    }
     if after_mode() {
         let mut lists = AFTER_LISTS.lock().unwrap_or_else(|e| e.into_inner());
-        let key = (std::ptr::from_ref(list) as usize, resource as usize);
+        let key = (std::ptr::from_ref(list) as usize, resource as usize, uav);
         if lists.0 != frame {
             *lists = (frame, Vec::new());
         }
@@ -1228,10 +1225,78 @@ pub(crate) fn trace_before(list: &crate::host::HostList, resource: crate::object
     snapshot(list, resource, frame, &copy.texture, [d.Width, u64::from(d.Height)]);
 }
 
-/// The (list, texture) pairs of [`after_mode`] this frame: textures of the
-/// traced size a list bound as targets or unordered views itself.
+/// The (list, texture, unordered) of [`after_mode`] this frame: textures
+/// of the traced size a list binds as targets now (until it sets others,
+/// [`targets_set`]) or bound as unordered views itself.
 #[cfg(feature = "diagnostics")]
-static AFTER_LISTS: std::sync::Mutex<(u64, Vec<(usize, usize)>)> = std::sync::Mutex::new((0, Vec::new()));
+static AFTER_LISTS: std::sync::Mutex<(u64, Vec<(usize, usize, bool)>)> = std::sync::Mutex::new((0, Vec::new()));
+
+/// `list` sets its render targets anew: the ones before are not written by
+/// its next draws ([`AFTER_LISTS`]).
+#[cfg(feature = "diagnostics")]
+pub(crate) fn targets_set(list: &crate::host::HostList) {
+    if !after_mode() || !listed(crate::queue::presented() + 1) {
+        return;
+    }
+    let me = std::ptr::from_ref(list) as usize;
+    AFTER_LISTS.lock().unwrap_or_else(|e| e.into_inner()).1.retain(|&(l, _, uav)| l != me || uav);
+}
+
+/// Snapshots taken of a frame so far, their bytes, and whether some were
+/// refused ([`snapshot`]'s budget): (frame, count, bytes, cut).
+#[cfg(feature = "diagnostics")]
+static USE: std::sync::Mutex<Vec<(u64, usize, u64, bool)>> = std::sync::Mutex::new(Vec::new());
+
+/// Whether a snapshot of `bytes` fits frame `frame`'s budget: at most
+/// `VICTORY_TRACE_MAX` (600) snapshots and `VICTORY_TRACE_MB` (1024) MB
+/// a frame, and none while the machine has less than
+/// `VICTORY_TRACE_FREE_MB` (3072) MB available (the first burst took the
+/// machine to 130 MB free and the card was lost). A refused snapshot marks
+/// the frame cut: `trace-<frame>-cut.txt` (its later passes are missing).
+#[cfg(feature = "diagnostics")]
+fn budget(frame: u64, bytes: u64) -> bool {
+    fn env(name: &str, default: u64) -> u64 {
+        std::env::var(name).ok().and_then(|v| v.trim().parse().ok()).unwrap_or(default)
+    }
+    static LIMITS: std::sync::OnceLock<(usize, u64, u64)> = std::sync::OnceLock::new();
+    let (max, mb, free) = *LIMITS.get_or_init(|| {
+        (env("VICTORY_TRACE_MAX", 600) as usize, env("VICTORY_TRACE_MB", 1024), env("VICTORY_TRACE_FREE_MB", 3072))
+    });
+    let mut used = USE.lock().unwrap_or_else(|e| e.into_inner());
+    let at = match used.iter().position(|u| u.0 == frame) {
+        Some(i) => i,
+        None => {
+            used.push((frame, 0, 0, false));
+            used.len() - 1
+        }
+    };
+    let u = &mut used[at];
+    if u.3 {
+        return false;
+    }
+    let avail = {
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        // SAFETY: plain query into a sized struct.
+        let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+        m.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
+        // SAFETY: as above.
+        if unsafe { GlobalMemoryStatusEx(&mut m) } != 0 { m.ullAvailPhys >> 20 } else { u64::MAX }
+    };
+    if u.1 >= max || (u.2 + bytes) >> 20 > mb || avail < free {
+        u.3 = true;
+        tracing::warn!(
+            frame,
+            taken = u.1,
+            mb = u.2 >> 20,
+            available_mb = avail,
+            "pass-by-pass snapshots stop for this frame (count, bytes or free memory): its later passes are missing"
+        );
+        return false;
+    }
+    u.1 += 1;
+    u.2 += bytes;
+    true
+}
 
 /// `VICTORY_TRACE_ONLY=<shader hash>` (with `VICTORY_TRACE_AFTER`): snapshots
 /// only around the draws of pipelines with that shader, before and after
@@ -1256,12 +1321,18 @@ fn after_mode() -> bool {
 fn snapshot(list: &crate::host::HostList, resource: crate::object::This, frame: u64, texture: &ID3D12Resource, size: [u64; 2]) {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
     static SEQ: AtomicU64 = AtomicU64::new(0);
-    static MAX: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    let max = *MAX.get_or_init(|| std::env::var("VICTORY_TRACE_MAX").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(600));
-    if TRACE.lock().unwrap_or_else(|e| e.into_inner()).len() >= max {
+    let Some(host) = crate::host::host() else { return };
+    let bytes = {
+        // SAFETY: a live texture; a plain query.
+        let desc = unsafe { texture.GetDesc() };
+        let mut total = 0;
+        // SAFETY: plain query.
+        unsafe { host.device.GetCopyableFootprints(&desc, 0, 1, 0, None, None, None, Some(&mut total)) };
+        total
+    };
+    if !budget(frame, bytes) {
         return;
     }
-    let Some(host) = crate::host::host() else { return };
     crate::list::ensure_state(list, resource, 0x800);
     let Some((buffer, footprint)) = read_back(&host.device, &list.list, texture) else { return };
     list.keep(&buffer);
@@ -1348,6 +1419,14 @@ pub(crate) fn trace_flush() {
     for (frame, lines) in &same_lines {
         let _ = std::fs::write(folder.join(format!("trace-{frame}-same.txt")), lines);
     }
+    let mut used = USE.lock().unwrap_or_else(|e| e.into_inner());
+    for &(frame, n, b, cut) in used.iter().filter(|u| u.0 <= now) {
+        if cut {
+            let _ = std::fs::write(folder.join(format!("trace-{frame}-cut.txt")), format!("{n} snapshots, {} MB, then refused\n", b >> 20));
+        }
+    }
+    used.retain(|u| u.0 > now);
+    drop(used);
     tracing::info!(frame = now, written, same, mb = bytes >> 20, "pass-by-pass snapshots written");
 }
 
@@ -1420,9 +1499,13 @@ fn box_seen(resource: crate::object::This, frame: u64) {
     }
 }
 
-/// After a draw or dispatch: the boxes of the traced textures ([`trace_box`]).
+/// After a draw (`draw`) or dispatch: the boxes of the traced textures
+/// ([`trace_box`]), or whole snapshots ([`after_mode`]) of what it can have
+/// written: after a draw the list's targets, after a dispatch the textures
+/// the list bound as unordered views (a texture a dispatch writes through
+/// an index into the heap, not a table, is not seen).
 #[cfg(feature = "diagnostics")]
-pub(crate) fn trace_after(list: &crate::host::HostList, p: Option<&crate::pipeline::host::HostPipeline>) {
+pub(crate) fn trace_after(list: &crate::host::HostList, p: Option<&crate::pipeline::host::HostPipeline>, draw: bool) {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
     static SEQ: AtomicU64 = AtomicU64::new(0);
     if let Some(only) = trace_only()
@@ -1441,7 +1524,8 @@ pub(crate) fn trace_after(list: &crate::host::HostList, p: Option<&crate::pipeli
             if lists.0 != frame {
                 return;
             }
-            lists.1.iter().filter(|(l, _)| *l == me).map(|&(_, r)| r).collect()
+            let all = trace_only().is_some();
+            lists.1.iter().filter(|&&(l, _, uav)| l == me && (all || uav != draw)).map(|&(_, r, _)| r).collect()
         };
         for resource in seen {
             if let Some(copy) = crate::resource::host_copy(resource as crate::object::This) {

@@ -1152,6 +1152,8 @@ impl State {
         let Some(host) = crate::host::host() else {
             return;
         };
+        #[cfg(feature = "diagnostics")]
+        crate::capture::targets_set(list);
         self.target_handles.clear();
         self.target_handles.extend_from_slice(handles);
         self.depth_handle = depth;
@@ -1187,7 +1189,7 @@ impl State {
             #[cfg(feature = "diagnostics")]
             crate::capture::note_target(record.resource);
             #[cfg(feature = "diagnostics")]
-            crate::capture::trace_before(list, record.resource);
+            crate::capture::trace_before(list, record.resource, false);
             views.push((Some(texture), record.desc()));
             keys.push((texture.as_raw() as usize, record.key()));
         }
@@ -3008,7 +3010,7 @@ impl State {
         #[cfg(feature = "diagnostics")]
         dispatch_barrier(list);
         #[cfg(feature = "diagnostics")]
-        crate::capture::trace_after(list, None);
+        crate::capture::trace_after(list, None, false);
         self.buffers_written();
         DISPATCHED.fetch_add(1, Ordering::Relaxed);
         if let Some(role) = p.stages.first().and_then(|s| s.shader.ambient)
@@ -3448,7 +3450,7 @@ impl State {
                     }
                     #[cfg(feature = "diagnostics")]
                     if crate::capture::trace_only().is_some() {
-                        crate::capture::trace_after(list, crate::pipeline::host_pipeline(self.pipeline as This));
+                        crate::capture::trace_after(list, crate::pipeline::host_pipeline(self.pipeline as This), true);
                     }
                     // SAFETY: an open list with everything set.
                     unsafe { l6.DispatchMesh(x.min(65_535), 1, 1) };
@@ -3970,7 +3972,7 @@ impl State {
             list.note_op(|| self.op_text(format!("draw {count}x{instances}"), false));
             #[cfg(feature = "diagnostics")]
             if crate::capture::trace_only().is_some() {
-                crate::capture::trace_after(list, crate::pipeline::host_pipeline(self.pipeline as This));
+                crate::capture::trace_after(list, crate::pipeline::host_pipeline(self.pipeline as This), true);
             }
             // SAFETY: an open list with everything set.
             unsafe {
@@ -4079,7 +4081,7 @@ impl State {
             list.note_op(|| self.op_text(format!("indexed {indices}x{instances}"), false));
             #[cfg(feature = "diagnostics")]
             if crate::capture::trace_only().is_some() {
-                crate::capture::trace_after(list, crate::pipeline::host_pipeline(self.pipeline as This));
+                crate::capture::trace_after(list, crate::pipeline::host_pipeline(self.pipeline as This), true);
             }
             // SAFETY: an open list with everything set.
             unsafe {
@@ -4111,7 +4113,7 @@ impl State {
     /// if its shaders can store to buffers).
     fn drew(&mut self, list: &HostList, p: Option<&HostPipeline>) {
         #[cfg(feature = "diagnostics")]
-        crate::capture::trace_after(list, p);
+        crate::capture::trace_after(list, p, true);
         if p.is_none_or(|p| p.stages.iter().any(|stage| stage.translated().stores)) {
             self.batch = None;
         }
@@ -4392,7 +4394,7 @@ impl State {
         }
         if kind == DISPATCH {
             #[cfg(feature = "diagnostics")]
-            crate::capture::trace_after(list, None);
+            crate::capture::trace_after(list, None, false);
             self.buffers_written();
             // (The reflection resolves are dispatched this way.)
             if let Some(role) = p.stages.first().and_then(|s| s.shader.ambient)
@@ -4703,7 +4705,7 @@ fn readable(list: &HostList, kind: ResourceType, view: &View) {
             #[cfg(feature = "diagnostics")]
             crate::capture::note_target(*resource as This);
             #[cfg(feature = "diagnostics")]
-            crate::capture::trace_before(list, *resource as This);
+            crate::capture::trace_before(list, *resource as This, true);
             // Some compute-written textures are also read by the title CPU.
             list.texture_written(*resource as This);
             // Unordered access to a depth texture is its colour twin's.

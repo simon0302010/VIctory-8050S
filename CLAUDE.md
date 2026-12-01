@@ -56,6 +56,15 @@ the user.** Stop guessing; trace a frame where it shows.
   after ops that bind the texture for writing (target/UAV; most of the 600
   are unchanged copies held in read-back memory), a byte budget per frame
   far below free RAM, 2-3 frames, and free each frame's buffers at once.
+  **Fixed (2026-12-01, type-checked + built, not yet run):** after a draw
+  only the list's current targets are copied (`targets_set` drops the old
+  ones at each set_targets), after a dispatch only the list's UAV-bound
+  textures (`trace_after(.., draw)`; bindless UAV writes are not seen);
+  `budget`: per frame VICTORY_TRACE_MAX 600 / VICTORY_TRACE_MB 1024, and
+  nothing while available memory < VICTORY_TRACE_FREE_MB 3072; a refused
+  snapshot cuts the frame (log warning + `trace-<frame>-cut.txt`, burst.py
+  warns). F8 burst = 3 frames. Next: one bench test (sound off, ask
+  first), check memory.txt and the per-frame MB, then the user's session.
 - Step 2 (unattended first, no user time): bench-city.sh night spawn with
   BENCH_DRIVE=80-200:W reproduces the black blotches (runs cityblack,
   citytrace); trace a stretch of frames with a still-ish camera, find a

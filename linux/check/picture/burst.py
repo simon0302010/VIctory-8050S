@@ -119,6 +119,20 @@ def final(d, frame, files, res):
     return load(files[seqs[-1]][2]) if seqs else None
 
 
+def cut(d, frame):
+    """Why a frame's snapshots stopped early (budget), or None."""
+    f = f'{d}/trace-{frame}-cut.txt'
+    return open(f).read().strip() if os.path.exists(f) else None
+
+
+def warn_cut(d, *fs):
+    for f in fs:
+        c = cut(d, f)
+        if c:
+            print(f'WARNING: frame {f} was cut short ({c}): its later passes are missing; '
+                  'its last lit-scene snapshot is not the final picture')
+
+
 def frames(d):
     return sorted({int(re.search(r'trace-(\d+)-', f).group(1)) for f in glob.glob(f'{d}/trace-*-*.raw')})
 
@@ -138,6 +152,7 @@ def main():
     if len(a) == 1:
         fs = frames(d)
         print('frames with snapshots:', fs)
+        warn_cut(d, *fs)
         prev = None
         for f in fs:
             files = files_of(d, f)
@@ -156,6 +171,7 @@ def main():
         return
     if len(a) == 2:
         f = int(a[1])
+        warn_cut(d, f)
         files = files_of(d, f)
         for i, (seq, op) in enumerate(ops_of(d, f)):
             if seq not in files:
@@ -167,6 +183,7 @@ def main():
             print(f'{i:4} seq {seq:5} {res} f{fmt} dark {dark.mean() * 100:5.1f}%  {label(op)[:110]}')
         return
     bad, good = int(a[1]), int(a[2])
+    warn_cut(d, bad, good)
     fb, fg = files_of(d, bad), files_of(d, good)
     res = lit_res(fb)
     lb, lg = luma(final(d, bad, fb, res)), luma(final(d, good, fg, res))
