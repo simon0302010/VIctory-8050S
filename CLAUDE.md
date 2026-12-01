@@ -75,6 +75,15 @@ the user.** Stop guessing; trace a frame where it shows.
   never reached). Fixed (built, not run): `VICTORY_TRACE_ONCE` (burst: 27)
   = such targets are copied once when a list stops drawing into them
   (set_targets or HostList::close, `capture::list_closing`).
+  Run burst4 (user, 9 F8 presses): albedo fix works (27 f27 snapshots, not
+  291), but frame 1290 still cut at 1 GB after 132 lit-scene (f10, 7.4 MB)
+  snapshots, still in the middle of the passes; every later press got 0
+  snapshots: available memory was 2.4-2.9 GB, under the 3 GB floor. **Whole
+  per-pass images do not fit beside the game on this machine.** Proposed
+  next: reduce each snapshot on the card to a coarse map (8x8 blocks:
+  share of dark pixels + mean luma, 160x90, ~57 KB) with a compute shader
+  of ours, so hundreds of passes cost tens of MB; full-res only for a few
+  passes afterwards via VICTORY_TRACE_BOX.
 - Step 2 (unattended first, no user time): bench-city.sh night spawn with
   BENCH_DRIVE=80-200:W reproduces the black blotches (runs cityblack,
   citytrace); trace a stretch of frames with a still-ish camera, find a
