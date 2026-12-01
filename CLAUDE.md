@@ -101,6 +101,23 @@ the user.** Stop guessing; trace a frame where it shows.
   (small boxes after every draw: names the road's draw, its pixel shader
   and tables), then that draw's texture slots (VICTORY_LIST_SLOTS=<pixel
   hash>): null / waiting / uploaded-but-zero.
+  **Run roadbox (user, 6 presses, boxes 780,640 / 880,470 / 280,600 64x16
+  of the albedo after every draw): THE BLACK ROAD IS ONE DRAW.** Frames
+  6876 and 6936 (black highway): in every box the only write is
+  `MS_VS_TransformLit_a21df8c7` + `PS_TexturedDeferred_62941270` (mesh
+  da22b2adfd4f76d3, pixel d4f7cbbbf181e452, ExecuteIndirect kind 10, ~80-135
+  a frame), writing rgb 0, alpha 26. In frame 5761 (road fine) the SAME
+  draw writes grey asphalt (~147,139,125, alpha 26) at the same boxes. Its
+  bindings are the same shape in both (only per-frame constant addresses
+  differ): its material textures are picked by index inside the shader
+  (buffer s0+688 182 MB, heap), so the zero comes from the data: a bindless
+  texture slot of the road's material that is null/waiting/unuploaded, or
+  its material record. Tool: linux/check/picture/boxchanges.py.
+  Next (one user session): VICTORY_MISSING_COLOR=1 (magenta = slot made
+  null, yellow = waiting for memory, cyan = upload stand-in): if the black
+  road turns a colour, it is our texture queue (descriptor/host.rs,
+  draw.rs heap_textures); if it stays black, the texture holds zeros or the
+  material index points wrong.
 - Step 2 (unattended first, no user time): bench-city.sh night spawn with
   BENCH_DRIVE=80-200:W reproduces the black blotches (runs cityblack,
   citytrace); trace a stretch of frames with a still-ish camera, find a
