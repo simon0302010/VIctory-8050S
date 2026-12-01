@@ -65,6 +65,10 @@ the user.** Stop guessing; trace a frame where it shows.
   snapshot cuts the frame (log warning + `trace-<frame>-cut.txt`, burst.py
   warns). F8 burst = 3 frames. Next: one bench test (sound off, ask
   first), check memory.txt and the per-frame MB, then the user's session.
+  Run burst2 (user's save, 2026-12-01 18:4x-18:55 local): game FROZE at
+  17:55:05 UTC (log silent after it, memory sampler kept going, available
+  ~1.6 GB, no amdgpu error); F8 was never pressed, so not the capture.
+  User: stop for now. Freeze not analysed (perf dumps in logs/burst2/perf).
 - Step 2 (unattended first, no user time): bench-city.sh night spawn with
   BENCH_DRIVE=80-200:W reproduces the black blotches (runs cityblack,
   citytrace); trace a stretch of frames with a still-ish camera, find a
