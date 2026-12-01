@@ -487,7 +487,7 @@ pub(crate) fn save_read_back(
             return;
         }
         let len = f.RowPitch as usize * f.Height as usize;
-        let rows = std::slice::from_raw_parts(data.cast::<u8>(), len);
+        let rows = &mapped_rows(data.cast(), 0, &buffer, len)[..];
         save(frame, f.Width, f.Height, f.RowPitch as usize, bgra, rows);
         buffer.Unmap(0, None);
     }
@@ -539,6 +539,24 @@ pub(crate) fn dump_targets(frame: u64) {
     }
 }
 
+/// `want` bytes of a mapped read-back buffer from `offset`, as rows of the
+/// footprint's pitch: the copy leaves the last row unpadded, so the buffer
+/// can end up to a pitch's padding before `pitch * height` (reading there
+/// crashed a dump when the mapping ended at a page boundary); the rest is
+/// zeros.
+///
+/// # Safety
+/// `data` is `buffer` mapped.
+unsafe fn mapped_rows(data: *const u8, offset: u64, buffer: &ID3D12Resource, want: usize) -> Vec<u8> {
+    // SAFETY: a live resource; plain query.
+    let size = unsafe { buffer.GetDesc() }.Width;
+    let have = size.saturating_sub(offset) as usize;
+    // SAFETY: the mapping spans the buffer's bytes.
+    let mut v = unsafe { std::slice::from_raw_parts(data.add(offset as usize), want.min(have)) }.to_vec();
+    v.resize(want, 0);
+    v
+}
+
 fn dump_one(
     host: &crate::host::Host,
     texture: &ID3D12Resource,
@@ -588,7 +606,7 @@ fn dump_one(
             return;
         }
         let pitch = f.RowPitch as usize;
-        let rows = std::slice::from_raw_parts(data.cast::<u8>(), pitch * f.Height as usize);
+        let rows = &mapped_rows(data.cast(), 0, &buffer, pitch * f.Height as usize)[..];
         // A 24-bit depth plane comes back as 32-bit words: which depth values
         // (low 24 bits) and which top bytes it holds, the most common first.
         if matches!(d.Format.0, 44..=47) {
@@ -1438,7 +1456,7 @@ pub(crate) fn trace_flush() {
             if buffer.Map(0, None, Some(&mut data)).is_err() {
                 continue;
             }
-            let rows = std::slice::from_raw_parts(data.cast::<u8>(), f.RowPitch as usize * f.Height as usize);
+            let rows = &mapped_rows(data.cast(), 0, &buffer, f.RowPitch as usize * f.Height as usize)[..];
             let hash = {
                 use std::hash::{Hash, Hasher};
                 let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -1721,10 +1739,7 @@ pub(crate) fn trace_boxes_flush() {
             let mut out = Vec::new();
             for (seq, resource, list, [x0, y0], footprint) in taken {
                 let f = footprint.Footprint;
-                let rows = std::slice::from_raw_parts(
-                    data.cast::<u8>().add(footprint.Offset as usize),
-                    f.RowPitch as usize * f.Height as usize,
-                );
+                let rows = &mapped_rows(data.cast(), footprint.Offset, &buffer, f.RowPitch as usize * f.Height as usize)[..];
                 out.extend_from_slice(&seq.to_le_bytes());
                 out.extend_from_slice(&(resource as u64).to_le_bytes());
                 out.extend_from_slice(&(list as u64).to_le_bytes());
