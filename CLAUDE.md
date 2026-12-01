@@ -5,7 +5,63 @@ to build, run and measure it, everything found so far (with numbers), the
 traps, and the plan. Keep it current: when something is found, measured or
 decided, update the relevant section here **and** the README, then commit.
 
-## 000000000000000000000. RESUME HERE (2026-12-01): black flicker is next
+## 0000000000000000000000. RESUME HERE (2026-12-01 night): black flicker = OUR TEXTURE QUEUE
+
+**State:** `main` = latest commit, installed (diagnostics build). Tree clean.
+`git stash@{0}` = the two no-benefit experiments (probe-light cap
+VICTORY_AMBIENT_PROBE, RT resolves left out VICTORY_RT_RESOLVE); user has
+not decided drop/keep. The user applied tune-memory.sh earlier.
+
+**Cause of the black flicker (roads, barriers, ground), MEASURED in the
+user's sessions (details in the subsections of the section below):**
+1. dump1: black highway deck has albedo G-buffer EXACTLY 0 -> not lighting.
+2. roadbox (per-draw albedo boxes): the only writer there is ONE draw,
+   `MS_VS_TransformLit_a21df8c7` + `PS_TexturedDeferred_62941270` (pixel
+   d4f7cbbbf181e452, ExecuteIndirect kind 10); it writes 0 in black frames
+   and grey asphalt in good ones, same bindings: its material textures are
+   picked by index (bindless).
+3. missingcolor (`VICTORY_MISSING_COLOR=1`): road/verge stretches turn
+   YELLOW = slots **waiting for their texture's memory** (never uploaded);
+   the draw writes ~(229,227,0). Car rear windows, trees and other objects
+   turn MAGENTA = slots **made null**. Queue line: ~20k slots, 5,800-8,300
+   "waiting for their memory" at every line.
+   Magenta has two possible sources in descriptor/host.rs: (a) stale
+   blanking `unmake_stale` (Rule::Start, `VICTORY_STALE_TEXTURES`; >5,000
+   "a slot made null as stale" in that run, the logged ones tiny 16x11 f10),
+   (b) `texture_slot_gone` (memory unmapped 3 s -> null,
+   VICTORY_TEXTURE_AWAY_MS). Both show magenta now.
+
+**Plan agreed with the user (next session, code first, no run until
+reported):**
+1. Yellow: find why those slots think their memory is unmapped
+   (descriptor/host.rs, draw.rs `heap_textures`, `texture_slots_remapped`;
+   suspects: page-pool aliases from CopyPageMappings, tiled/streamed mips,
+   the mapped-check itself). Fix -> upload them.
+2. Magenta: give `texture_slot_gone` its own colour (e.g. blue) in
+   `missing_colors` so one session tells (a) from (b); then fix the rule
+   that nulls valid textures (if stale: Rule::Start too eager?).
+3. Then one user session (missingcolor setup, below) to verify.
+
+**How sessions run now (user's way, works):** the user asks, Claude starts
+their save with sound: `DRIVE_AUDIO=1 <env> linux/drive.sh <label> 60` with
+run_in_background (NOT `&`/nohup: no notification then); user presses F8
+(VICTORY_CAPTURE_KEY) and closes the game. Setups used:
+- texture colours + albedo boxes: `VICTORY_MISSING_COLOR=1
+  VICTORY_TRACE_TARGET=1280x720 VICTORY_TRACE_FORMAT=27
+  VICTORY_TRACE_BOX=780,640,64,16,880,470,64,16,280,600,64,16
+  VICTORY_BIND_CACHE=0 VICTORY_CAPTURE_KEY_FRAMES=2`; analysis
+  `linux/check/picture/boxchanges.py <dir> <frame> <x,y>` + the PNGs.
+- end-of-frame dumps: `VICTORY_DUMP_TARGETS=1 VICTORY_DUMP_RAW=1
+  VICTORY_CAPTURE_KEY_FRAMES=3` (~1 GB disk/frame). Albedo = first target of
+  the 6-target G-buffer draws (f27), lit scene f10.
+- DO NOT use `VICTORY_CAPTURE_BURST` (whole images per pass): does not fit
+  in RAM beside the game (burst1 lost the GPU device and reset the desktop's
+  GPU clients; burst3/4 cut every frame). Kept, with a memory budget.
+Disk: ~45 GB free; logs/burst1,3,4 (~7 GB, useless) can go, ask first.
+Fixed today: capture read-back overrun (`mapped_rows`, crashed a dump).
+The ops listing of the FIRST key frame is cut to 1 op (known, not fixed).
+
+## 000000000000000000000. (2026-12-01): black flicker plan and the capture tools
 
 **State:** `main` = 2c0a5f48 installed. Glass disco sparkles: DIRTY FIX on by
 default (shader_cache.rs GLASS_DIRTY_FIX, `VICTORY_GLASS_DIRTY_FIX=0` off),
