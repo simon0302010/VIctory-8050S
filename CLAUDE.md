@@ -84,6 +84,23 @@ the user.** Stop guessing; trace a frame where it shows.
   share of dark pixels + mean luma, 160x90, ~57 KB) with a compute shader
   of ours, so hundreds of passes cost tens of MB; full-res only for a few
   passes afterwards via VICTORY_TRACE_BOX.
+  **Run dump1 (user, daytime elevated highway, F8 with VICTORY_DUMP_TARGETS=1
+  VICTORY_DUMP_RAW=1 VICTORY_CAPTURE_KEY_FRAMES=3): BLACK CAUGHT, frames
+  7432-7434 (road deck + concrete barriers black in sunlight, several
+  frames).** Albedo G-buffer (0xc5e74c320, f27, the 6-target G-buffer
+  draws' first target) is EXACTLY 0 (rgba 0,0,0,0) on the road (97% of the
+  road area <= 2), lane markings/car/overpass fine; so the road's material
+  draw reads an all-zero texture or writes 0: texture/material side, NOT
+  lighting (for this case). Lit scene 0x72ca6810 (f10). 7432's ops listing
+  is cut to 1 op (first key frame: known bug), 7433's is whole but its dump
+  lacks most 1280x720 targets. Second press crashed the game: capture.rs
+  read pitch*height of a read-back buffer whose last row is unpadded ->
+  fixed (`mapped_rows`, also screenshots and tracers).
+  Next: F8 with VICTORY_TRACE_TARGET=1280x720 VICTORY_TRACE_FORMAT=27
+  VICTORY_TRACE_BOX=<a road box, e.g. 860,600,64,64> VICTORY_BIND_CACHE=0
+  (small boxes after every draw: names the road's draw, its pixel shader
+  and tables), then that draw's texture slots (VICTORY_LIST_SLOTS=<pixel
+  hash>): null / waiting / uploaded-but-zero.
 - Step 2 (unattended first, no user time): bench-city.sh night spawn with
   BENCH_DRIVE=80-200:W reproduces the black blotches (runs cityblack,
   citytrace); trace a stretch of frames with a still-ish camera, find a
