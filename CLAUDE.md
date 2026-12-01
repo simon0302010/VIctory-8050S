@@ -118,6 +118,18 @@ the user.** Stop guessing; trace a frame where it shows.
   road turns a colour, it is our texture queue (descriptor/host.rs,
   draw.rs heap_textures); if it stays black, the texture holds zeros or the
   material index points wrong.
+  **Run missingcolor (user, 9 presses, VICTORY_MISSING_COLOR=1): CAUSE
+  FOUND.** Whole road/verge stretches turn YELLOW (= slot waiting for its
+  texture's memory); the same draw (PS_TexturedDeferred_62941270) writes
+  albedo ~(229,227,0) where it wrote 0 before. Car rear windows MAGENTA
+  (slot made null). So the black road = our texture queue: slots of the
+  road's material textures stay "waiting for their memory" (never
+  uploaded), shown as black. Known since drive1: 2,900-6,500 slots waiting
+  for memory at every memory line. Next (code, no run): why those slots
+  think their memory is unmapped (descriptor/host.rs, draw.rs
+  heap_textures, texture_slots_remapped; suspects: page-pool aliases
+  (CopyPageMappings) and tiled/streamed mips the check does not see as
+  mapped), then upload them.
 - Step 2 (unattended first, no user time): bench-city.sh night spawn with
   BENCH_DRIVE=80-200:W reproduces the black blotches (runs cityblack,
   citytrace); trace a stretch of frames with a still-ish camera, find a
