@@ -5,6 +5,50 @@ to build, run and measure it, everything found so far (with numbers), the
 traps, and the plan. Keep it current: when something is found, measured or
 decided, update the relevant section here **and** the README, then commit.
 
+## 000000000000000000000. RESUME HERE (2026-12-01): black flicker is next
+
+**State:** `main` = 2c0a5f48 installed. Glass disco sparkles: DIRTY FIX on by
+default (shader_cache.rs GLASS_DIRTY_FIX, `VICTORY_GLASS_DIRTY_FIX=0` off),
+user: "borderline acceptable, keep it". Working tree holds two UNCOMMITTED
+experiments with no visible benefit (ask the user: revert?): probe-light cap
+`Role::Probe`/`VICTORY_AMBIENT_PROBE` (ambient.rs, draw.rs) and the foxhound
+port leaving out `CS_RaytracingResolve_*` (`VICTORY_RT_RESOLVE`, pipeline.rs,
+draw.rs, ambient.rs `is_rt_resolve`, plus a NaN guard on `found` in ambient's
+light resolve). The user applied `sudo linux/tune-memory.sh` (2026-11-30).
+
+**Black flicker (roads, walls, shirt; night and day): the plan, agreed with
+the user.** Stop guessing; trace a frame where it shows.
+- Ruled out (tested): texture slots (VICTORY_MISSING_COLOR), clear bits,
+  bent cones, shadow-mask denoiser, CS_TraceShadowRays_Checkerboard, the
+  upscaler (FSR4 too), NaN, all-zero new shadow maps (VICTORY_DEPTH_FIRST_CLEAR,
+  committed fb4d5f04: the clear runs, flicker stays). Black is in-range dark,
+  so a NaN/huge scrub does not catch it either (the glass scrub test showed
+  the method misses in-range values).
+- What the drives lack: images BETWEEN passes (F8 saves only the final
+  picture + ops listing), a capture on the black frame itself (a patch lasts
+  ~2 frames, the user's reaction 5-10), and the same view black and fine.
+- Step 1 (tool, ~1 h, no run): **F8 burst capture**: the capture key starts
+  the per-pass tracer (`VICTORY_TRACE_AFTER=1` machinery: whole-texture
+  snapshots after every draw/dispatch) for the next N frames (default 8),
+  limited to the 1280x720 lit scene (RGBA16F, f10) and the albedo G-buffer
+  (f27) via VICTORY_TRACE_TARGET/FORMAT, plus each frame's ops listing.
+  A 2 s ring buffer is NOT possible (~1.7 GB a frame with all passes; the
+  machine had 0.5-0.9 GB free in intro runs). Wire it in capture.rs key_poll
+  (VICTORY_CAPTURE_KEY) to set the capture frames of the tracer.
+- Step 2 (unattended first, no user time): bench-city.sh night spawn with
+  BENCH_DRIVE=80-200:W reproduces the black blotches (runs cityblack,
+  citytrace); trace a stretch of frames with a still-ish camera, find a
+  frame pair black/fine at the same pixels, and list per snapshot the first
+  pass whose output turns those pixels dark (albedo dark -> material/texture
+  side; albedo fine and lit dark -> lighting/shadow pass). Order snapshots by
+  their list's SUBMIT line, not seq. Delete trace-*.raw after (disk).
+- Step 3: one city drive by the user with F8 burst (counts against the drive
+  budget; announce, sound on per their rule for drives) only if step 2 does
+  not reproduce the road/wall case.
+- Budget: agree with the user first; stop and report if a step does not
+  name the pass. Expectation: likely a pass fed by ray-traced inputs
+  (rays_miss) -> then a narrow DIRTY FIX like the glass one, real fix = RT.
+
 ## (2026-12-01) DISCO SPARKLES ARE MADE IN b37565055f2f7d3b (user watched)
 
 **Bisected (user watched, intro, 2026-12-01): ALL sparkles gone with
