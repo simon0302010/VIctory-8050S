@@ -5,6 +5,27 @@ to build, run and measure it, everything found so far (with numbers), the
 traps, and the plan. Keep it current: when something is found, measured or
 decided, update the relevant section here **and** the README, then commit.
 
+## (2026-12-01) DISCO SPARKLES ARE MADE IN b37565055f2f7d3b (user watched)
+
+**Bisected (user watched, intro, 2026-12-01): ALL sparkles gone with
+`b37565055f2f7d3b:572c=bf8201d0/38bc=7ebe0280/3e20=7ebe0280/6d48=7e7c0280,7e7a0280,7e780280`**
+= reflection-probe loop skipped + spot (v95=0 at 0x38bc) and point (0x3e20)
+lights zeroed + light-probe result v62/v61/v60 zeroed (0x6d48). Green ones were
+the light-probe part (green sum v61 = v27*v4). NOT the causes: frozen probe
+direction (6358), roughness floor 0.1 (15ac), area/second-shape lights.
+Each remaining source reads ray-traced inputs (probe atlas, lamp shadows).
+
+Rainbow flicker inside glass is GONE with VICTORY_SKIP_PIPELINES=b37565055f2f7d3b
+(intro run-1796125502, 11-13 draws/frame dropped; user confirmed). Not fixed by:
+probe-light cap (VICTORY_AMBIENT_PROBE), NaN/over-64 scrub of the lit scene
+before bloom/TAA (reverted: it blackened real bright pixels, sparkles stayed,
+so they are in-range values), leaving out CS_RaytracingResolve_* (foxhound
+port, VICTORY_RT_RESOLVE). Next: bisect the shader's blocks with the ready
+patches (user watches): reflection-probe loop `b37565055f2f7d3b:572c=<s_branch
+to 0x5e70>` (sums zeroed before it, clean skip; quad lane pick by v_mbcnt +
+quad average = per-pixel colour noise candidate), local light loop
+`2a90=<s_branch 0x5328>`, sun block `1d1c=<s_branch 0x2654>`.
+
 ## 00000000000000000000. THREE CAUSES MEASURED FROM EXISTING CAPTURES (2026-11-30 night, no game run)
 
 Supersedes the "next" items of the section below where they differ.
