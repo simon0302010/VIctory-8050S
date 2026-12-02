@@ -75,6 +75,14 @@ the user hands code steps to Sonnet subagents):**
    README.
 Budget: stop and report if a step does not give a measured improvement.
 
+**New high-priority user report (2026-12-02):** random triangles flicker
+through the air, appear to connect unrelated objects in the world, and can
+obstruct the entire frame. This matches the previously untraced airborne
+planes/geometry corruption, not the road's missing-texture symptom. No
+captured frame or cause yet. When visible, capture with F8 and trace the
+affected pixels per operation; compare the responsible draw/dispatch and its
+vertex, index, mesh, or indirect data before changing texture-queue policy.
+
 **Graphics-copy fixes ported from `lobomfz/VIctory-xmem` (2026-12-02,
 code-only; no game run):** uploads now track GPU-written texture
 subresources, so a later title-memory refresh can still fill other mips

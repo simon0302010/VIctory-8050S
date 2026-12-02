@@ -252,14 +252,18 @@ What was found on the way, measured:
   `VICTORY_KEEP_GPU_WRITTEN=0` restores the previous behavior.
   `VICTORY_PLACED_COPIED=1` additionally propagates full-subresource copies to
   compatible placed views; this remains opt-in pending an in-game check.
-- **Black flicker** on roads, walls, the player's shirt: not missing
-  textures (`VICTORY_MISSING_COLOR=1` shows empty texture slots in magenta,
-  yellow or cyan; the flicker stays black). Daytime: no sun shadows beyond
-  ~5 m from the player, and single frames with black shadow-like patches:
-  measured since: all four sun cascades are drawn; the far sun shadows are
-  the title's ray-traced passes (`CS_RTDistantShadowTrace*`,
-  `CS_RaytraceShadows_Mixed`), whose rays all miss here. Needs working ray
-  tracing, like the glass flares.
+- **Road/deck black flicker:** traced to texture slots held back for lack of
+  card memory; with `VICTORY_MISSING_COLOR=1`, affected road sections turn
+  yellow while their texture has not been uploaded. This does not establish
+  the cause of every black patch or flicker. Daytime sun shadows also fail
+  beyond ~5 m: all four cascades are drawn, but far shadows use the title's
+  ray-traced passes (`CS_RTDistantShadowTrace*`, `CS_RaytraceShadows_Mixed`),
+  whose rays miss here.
+- **Airborne triangles/planes:** the user reports random triangles flickering
+  through the air, connecting unrelated world objects and sometimes
+  obstructing the whole frame (2026-12-02). Not yet captured or traced; this
+  is distinct from the road texture-queue issue. Capture while visible and
+  trace the responsible operation and its geometry/indirect inputs.
 - **Disco sparkles on glass**: DIRTY FIX (default, `VICTORY_GLASS_DIRTY_FIX=0`
   turns it off): the glass shader runs without its reflection probes, spot and
   point lights and light-probe light, the three parts found to make them (glass
@@ -323,7 +327,9 @@ the frame now is the one thread that submits the title's work to the card
 
 What is known to be wrong:
 
-- Trees, signs and far objects flicker in the distance in some places.
+- Trees, signs and far objects flicker in the distance in some places;
+  airborne triangles/planes can connect unrelated objects and obstruct the
+  frame (not yet traced).
 - Lighting is too bright or too dark after walking indoors, until the title has
   run for a while; rooms with little direct light are too dark without `-RayTracing`.
 - Textures of what just came into view appear late while the title streams.
