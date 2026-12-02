@@ -199,6 +199,12 @@ What was found on the way, measured:
   settled back to 256 MiB. This confirms the reserve policy; no F8 capture
   was made, but the user reported seeing no more yellow parts in the
   debug-colored run.
+- **Magenta missing-texture regions**: F8 captures from `run-1796196491`
+  show vehicle windows and bodies rendered magenta. Its cumulative counters
+  strongly implicate stale-slot blanking (200,944) over the unmapped-memory
+  timeout path (82), but do not attribute individual pixels; generic view
+  failures are not separately counted. Per-cause coloring is still needed
+  before changing the nulling rule.
 - **Black flicker** on roads, walls, the player's shirt: not missing
   textures (`VICTORY_MISSING_COLOR=1` shows empty texture slots in magenta,
   yellow or cyan; the flicker stays black). Daytime: no sun shadows beyond
