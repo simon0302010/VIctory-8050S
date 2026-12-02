@@ -84,6 +84,15 @@ initially broken and then improving during warm-up; visual correctness is not
 verified. Do not enable this by default or treat these timings as a measured
 win.
 
+**Intro profile (2026-12-02):** a warmed default run ended around 41 ms/frame
+(last seven frame lines). Two four-frame timeline samples averaged 42.4 ms
+and 38.9 ms. One sampled 62.9 ms frame spent 16 ms in the title's
+`CopyPageMappings` callback; the run also reached 1.5 GB available RAM and
+1.9 GB swap. `VICTORY_MAP_BATCH=1` is a new, default-off experiment that uses
+the existing grouped page-mapping path with one mapping thread, potentially
+reducing per-range setup. It has not been run in-game; no performance gain is
+claimed.
+
 Where a frame goes now (frame lines, once the world has streamed in: 55-80
 ms, up to 18 fps): the card is busy about 63% of a frame (~35 ms); of the
 ~21 ms it idles, ~16 ms is our submitting thread preparing (refreshes of
