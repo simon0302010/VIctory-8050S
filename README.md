@@ -94,6 +94,18 @@ medians: **41.8 ms A vs 44.6 ms B** (+2.8 ms B); all-three B runs were slower.
 The experimental `VICTORY_MAP_BATCH` path was removed. This is a measured
 regression for this workload; do not reintroduce it without a new hypothesis.
 
+**VirtualProtect profile and A/B (2026-12-02):** opt-in
+`VICTORY_PROTECT_TRACE=1` counters on `state-bench` attributed substantial
+protection work to aliases and unguarding. Across 25 five-second intervals,
+the profile recorded 593k alias calls (29.4 s accumulated call time), 763k
+unguard calls (37.3 s), 247k guard calls (4.7 s), and 22.4 s aggregate
+guard-lock wait. These are summed thread times, not wall time, and the run
+had only 1.2 GiB minimum available RAM with 2.0 GiB game swap. A low-risk
+candidate to deduplicate blocks before unguarding was tested three times per
+setting: last-seven medians A = 42.1/40.5/41.3 ms, B = 42.2/40.9/41.8 ms
+(overall medians 41.3 vs 41.8 ms). The candidate was removed; this did not
+produce the requested 5 ms gain.
+
 Where a frame goes now (frame lines, once the world has streamed in: 55-80
 ms, up to 18 fps): the card is busy about 63% of a frame (~35 ms); of the
 ~21 ms it idles, ~16 ms is our submitting thread preparing (refreshes of
@@ -282,6 +294,7 @@ What was found on the way, measured:
 | Linux defaults | Under Wine, switches you did not set: renderer patches 1, 2, 5, 6, 7, `VICTORY_CARD_BUFFERS_MIN_MB=1`, `VICTORY_MAP_THREADS=1`, `VICTORY_TEXTURE_NO_WAIT=1` (the last two only matter without the patched server). `VICTORY_LINUX_DEFAULTS=0`: as upstream. |
 | Shaders of ours under Wine | Wine's HLSL compiler embeds no root signature and has no `Load` on `RWByteAddressBuffer`; the card compare (host copies in the card's memory) and the in-place probe were never made there. Both now make their root signatures in code and use structured buffers. |
 | Debug panel | `VICTORY_PANEL=1` (or F3): FPS, frame graph, GPU, VRAM, CPU, RAM, and Linux rows: the card idle because the title had not submitted (`TITLE`) or because we worked (`OURS`), copying back; preparing's copies, texture refreshes and their waits for remaps; the title's page maps and unmaps a second and ms each; write-watch ms, guard faults, pipeline waits a frame; MB in place, Wine, and whether the shim is loaded. Rows turn orange where a frame is lost. |
+| Protection-source diagnostic | `VICTORY_PROTECT_TRACE=1` in a diagnostics build logs five-second `VirtualProtect` counts, successful bytes, total/max duration, and guard-lock wait by source (title, our guard/alias/unguard paths, and other calls); off by default. |
 | `linux/bench-scene.sh` | The intro's 3D scene unattended (diagnostics build: Enter pressed by `VICTORY_KEYS`), summarised; extra switches from the environment. |
 | `VICTORY_PORT_ALL=1` | Renderer patch 1 for any stretch of the page pool, not only the 32-bit heap (off). |
 

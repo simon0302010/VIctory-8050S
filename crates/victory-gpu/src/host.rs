@@ -9753,6 +9753,7 @@ impl Meter {
                     "lists' epochs moved, since the start: reset {}, transition {}/{}, settle {}, twin use {}, twins written {}, deferred copy {}, other {}",
                     e[0], e[1], e[2], e[3], e[4], e[5], e[6], e[7]
                 );
+                crate::timeline::protection_stats_line();
             }
         }
         #[cfg(feature = "diagnostics")]

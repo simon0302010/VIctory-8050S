@@ -33,6 +33,20 @@ ms B; machine memory pressure varied. The experimental `VICTORY_MAP_BATCH`
 path was removed after this measured regression. Do not retry without a new
 hypothesis.
 
+**VirtualProtect hotspot profile and failed optimization (2026-12-02):**
+added opt-in `VICTORY_PROTECT_TRACE=1` source counters. In
+`run-1796247415`, 25 five-second intervals recorded 593k alias calls
+(29.4 s accumulated call time), 763k unguard calls (37.3 s), 247k guard
+calls (4.7 s), and 22.4 s of aggregate guard-lock wait. These are summed
+thread times, not wall time. The run was memory-pressured (1.2 GiB minimum
+available, game swap up to 2.0 GiB); treat this as a hotspot signal only.
+Three state-bench A/B runs tested deduplicating repeated blocks before
+unguarding: last-seven medians A = 42.1/40.5/41.3 ms and B =
+42.2/40.9/41.8 ms (overall medians 41.3 vs 41.8 ms). Available RAM bottomed
+at 2.1-3.2 GiB, with 1.9-2.1 GiB game swap. The candidate was removed; no
+5 ms performance gain was established. Do not retain or pursue this
+deduplication without a new hypothesis.
+
 **PLAN NOW (2026-12-02, after room1; code first, no run until reported;
 the user hands code steps to Sonnet subagents):**
 1. **Reserve re-arm implemented and verified in the updated build.** In

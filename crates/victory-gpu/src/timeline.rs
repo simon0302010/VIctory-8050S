@@ -17,7 +17,12 @@
 //! - kernel calls on the address space that took long;
 //! - the card: when each submission began and ended on it (timestamps).
 //!
-//! Without the variable nothing is wrapped and a span is one load of a
+//! `VICTORY_PROTECT_TRACE=1` independently wraps `VirtualProtect` and logs
+//! five-second source totals for title calls, our guard paths, and guard-lock
+//! waits. The lock-wait field measures our guard locks only; it is off by
+//! default.
+//!
+//! Without either variable nothing is wrapped and a span is one load of a
 //! flag; a build without `diagnostics` has nothing of it.
 
 #[cfg(all(windows, feature = "diagnostics"))]
@@ -33,6 +38,58 @@ pub use hooks::import;
 pub use record::{Span, span};
 #[cfg(all(windows, feature = "diagnostics"))]
 pub(crate) use record::{called, card_wait, on, polled, presented, sent, ticks, title_thread, told};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(usize)]
+#[allow(dead_code)]
+pub(crate) enum ProtectSource {
+    Title,
+    OtherOwn,
+    Guard,
+    Alias,
+    Unguard,
+    Restore,
+    KernelGuard,
+    GuardLock,
+}
+
+#[cfg(all(windows, feature = "diagnostics"))]
+pub(crate) use hooks::ProtectScope;
+
+#[cfg(not(all(windows, feature = "diagnostics")))]
+pub(crate) struct ProtectScope;
+
+#[cfg(all(windows, feature = "diagnostics"))]
+#[inline(always)]
+pub(crate) fn protect_scope(source: ProtectSource) -> ProtectScope {
+    hooks::protect_scope(source)
+}
+
+#[cfg(not(all(windows, feature = "diagnostics")))]
+#[inline(always)]
+pub(crate) fn protect_scope(_source: ProtectSource) -> ProtectScope {
+    ProtectScope
+}
+
+#[cfg(all(windows, feature = "diagnostics"))]
+#[inline(always)]
+pub(crate) fn protection_lock_wait(waited: std::time::Duration) {
+    hooks::protection_lock_wait(waited);
+}
+
+#[cfg(not(all(windows, feature = "diagnostics")))]
+#[inline(always)]
+pub(crate) fn protection_lock_wait(_waited: std::time::Duration) {}
+
+#[cfg(all(windows, feature = "diagnostics"))]
+pub(crate) fn protection_stats_line() {
+    hooks::protection_stats_line();
+}
+
+#[cfg(not(all(windows, feature = "diagnostics")))]
+#[inline(always)]
+#[allow(dead_code)]
+pub(crate) fn protection_stats_line() {}
 
 /// A span of ours: from where it is made until it is dropped.
 #[cfg(not(all(windows, feature = "diagnostics")))]

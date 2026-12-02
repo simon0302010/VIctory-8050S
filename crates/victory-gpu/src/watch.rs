@@ -1953,11 +1953,13 @@ pub(crate) fn opened_for_writing(at: usize) {
 /// and of its page's other views are waited for, in order: the block's state
 /// is changed by nobody else meanwhile, and other faults go on beside this.
 fn open_faulted(at: usize) -> (usize, std::time::Duration) {
+    let _source = crate::timeline::protect_scope(crate::timeline::ProtectSource::Unguard);
     let block = at / BLOCK;
     let began = std::time::Instant::now();
     if !port_guard() {
         let g = guards();
         let waited = began.elapsed();
+        crate::timeline::protection_lock_wait(waited);
         let opened = open(&g, at, at + 1);
         if opened != 0 {
             g.opened(block);
@@ -1967,6 +1969,7 @@ fn open_faulted(at: usize) -> (usize, std::time::Duration) {
     let g = guards_shared();
     let waited = began.elapsed();
     port6_count(P6_FAULT_WAIT_NS, waited.as_nanos() as u64);
+    crate::timeline::protection_lock_wait(waited);
     let mut views: Vec<usize> = vec![block];
     loop {
         let _claims = Claims::wait_for(&views);
@@ -2224,7 +2227,11 @@ fn guards_timed() -> std::sync::RwLockWriteGuard<'static, Guards> {
     let started = std::time::Instant::now();
     let g = guards();
     #[cfg(feature = "diagnostics")]
-    tally(7, started.elapsed().as_nanos() as u64);
+    {
+        let waited = started.elapsed();
+        tally(7, waited.as_nanos() as u64);
+        crate::timeline::protection_lock_wait(waited);
+    }
     g
 }
 
@@ -2234,7 +2241,11 @@ fn guards_timed_shared() -> std::sync::RwLockReadGuard<'static, Guards> {
     let started = std::time::Instant::now();
     let g = guards_shared();
     #[cfg(feature = "diagnostics")]
-    tally(7, started.elapsed().as_nanos() as u64);
+    {
+        let waited = started.elapsed();
+        tally(7, waited.as_nanos() as u64);
+        crate::timeline::protection_lock_wait(waited);
+    }
     g
 }
 
@@ -2757,6 +2768,7 @@ pub(crate) fn written_since_taken(at: usize, len: usize) -> bool {
 /// they were last guarded (all of a block's pages), guarding them again
 /// before the caller copies them. `None` if the memory is not a view.
 fn guard(start: usize, end: usize) -> Option<Vec<usize>> {
+    let _source = crate::timeline::protect_scope(crate::timeline::ProtectSource::Guard);
     // A range whose first block the guards hold already (read-only by our
     // hand, or noted absent) is a view: no question to Windows. The
     // question walks the page tables to the end of the pages that share the
@@ -3099,7 +3111,10 @@ fn protect_alias(g: &Guards, block: usize, claims: Option<&mut Claims>) -> bool 
     #[cfg(feature = "diagnostics")]
     let started = std::time::Instant::now();
     // SAFETY: title view memory; only its protection changes.
-    let done = unsafe { VirtualProtect((block * BLOCK) as *const _, BLOCK, PAGE_READONLY, &mut old) } != 0;
+    let done = {
+        let _source = crate::timeline::protect_scope(crate::timeline::ProtectSource::Alias);
+        (unsafe { VirtualProtect((block * BLOCK) as *const _, BLOCK, PAGE_READONLY, &mut old) }) != 0
+    };
     #[cfg(feature = "diagnostics")]
     {
         tally(5, 1);
@@ -3114,6 +3129,7 @@ fn protect_alias(g: &Guards, block: usize, claims: Option<&mut Claims>) -> bool 
     if done {
         // Not for us to guard: as it was.
         // SAFETY: as above.
+        let _source = crate::timeline::protect_scope(crate::timeline::ProtectSource::Restore);
         unsafe { VirtualProtect((block * BLOCK) as *const _, BLOCK, old, &mut old) };
     }
     PROTECTED.clear(block);
@@ -3122,6 +3138,7 @@ fn protect_alias(g: &Guards, block: usize, claims: Option<&mut Claims>) -> bool 
 
 /// [`protect`] for one range, without the other views of its pages.
 fn protect_here(g: &Guards, from: usize, to: usize) {
+    let _source = crate::timeline::protect_scope(crate::timeline::ProtectSource::Guard);
     use windows_sys::Win32::System::Memory::{PAGE_READONLY, PAGE_READWRITE, VirtualProtect};
     let set = |from: usize, to: usize| {
         let mut old = 0;
@@ -3140,6 +3157,7 @@ fn protect_here(g: &Guards, from: usize, to: usize) {
             // What is there is not for us to guard (code, or memory the
             // title protects itself): as it was.
             // SAFETY: as above.
+            let _source = crate::timeline::protect_scope(crate::timeline::ProtectSource::Restore);
             unsafe { VirtualProtect((from * BLOCK) as *const _, (to - from) * BLOCK, old, &mut old) };
             done = false;
         }
@@ -3263,6 +3281,7 @@ fn region_of(block: usize) -> (usize, bool) {
 /// clean no longer, whether they are opened as well ([`open_one_view`]) or
 /// not.
 fn open(g: &Guards, start: usize, end: usize) -> usize {
+    let _source = crate::timeline::protect_scope(crate::timeline::ProtectSource::Unguard);
     open_given(g, start, end, None)
 }
 
@@ -3306,6 +3325,7 @@ fn open_given(g: &Guards, start: usize, end: usize, given: Option<&[usize]>) -> 
 
 /// Gives write access back to `blocks`, guarded ones.
 fn unguard(g: &Guards, blocks: &[usize]) {
+    let _source = crate::timeline::protect_scope(crate::timeline::ProtectSource::Unguard);
     use windows_sys::Win32::System::Memory::{PAGE_READONLY, PAGE_READWRITE, VirtualProtect};
     #[cfg(feature = "diagnostics")]
     let started = std::time::Instant::now();
@@ -3325,6 +3345,7 @@ fn unguard(g: &Guards, blocks: &[usize]) {
             {
                 // Not what we left there: the address is other memory's
                 // (code's, say), which keeps its protection.
+                let _source = crate::timeline::protect_scope(crate::timeline::ProtectSource::Restore);
                 VirtualProtect((block * BLOCK) as *const _, BLOCK, old, &mut old);
             }
         }
@@ -3999,7 +4020,10 @@ fn rearm_guard(at: Option<usize>) -> bool {
         unsafe {
             crate::vq::query(page as *const _, &mut info) != 0
                 && info.State == MEM_COMMIT
-                && VirtualProtect(page as *const _, KERNEL_PAGE, info.Protect | PAGE_GUARD, &mut old) != 0
+                && {
+                    let _source = crate::timeline::protect_scope(crate::timeline::ProtectSource::KernelGuard);
+                    VirtualProtect(page as *const _, KERNEL_PAGE, info.Protect | PAGE_GUARD, &mut old) != 0
+                }
         }
     });
     if !done {

@@ -1,15 +1,181 @@
 //! The wrappers around what threads wait and wake each other with. The
 //! title's imports are bound to them ([`import`]), and the entries of our
-//! own import table point at them, if a timeline was asked for; else nothing
+//! own import table point at them, if a timeline or protection trace was asked for; else nothing
 //! is wrapped. While nothing is recorded a wrapper is a load and a jump.
 
 use std::ffi::{CStr, c_void};
 use std::sync::Once;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 
 use super::record::{kernel, on, standing, stood_at, ticks, waited, woken};
+use super::ProtectSource;
 
 type Handle = *mut c_void;
+
+const PROTECT_SOURCES: usize = ProtectSource::GuardLock as usize + 1;
+const VIRTUAL_PROTECT_INDEX: usize = 22;
+
+struct ProtectCounters {
+    calls: std::sync::atomic::AtomicU64,
+    bytes: std::sync::atomic::AtomicU64,
+    failed: std::sync::atomic::AtomicU64,
+    elapsed_ns: std::sync::atomic::AtomicU64,
+    max_ns: std::sync::atomic::AtomicU64,
+    lock_wait_ns: std::sync::atomic::AtomicU64,
+}
+
+impl ProtectCounters {
+    const fn new() -> Self {
+        Self {
+            calls: std::sync::atomic::AtomicU64::new(0),
+            bytes: std::sync::atomic::AtomicU64::new(0),
+            failed: std::sync::atomic::AtomicU64::new(0),
+            elapsed_ns: std::sync::atomic::AtomicU64::new(0),
+            max_ns: std::sync::atomic::AtomicU64::new(0),
+            lock_wait_ns: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    fn call(&self, bytes: usize, elapsed_ns: u64, succeeded: bool) {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        if succeeded {
+            self.bytes.fetch_add(bytes as u64, Ordering::Relaxed);
+        } else {
+            self.failed.fetch_add(1, Ordering::Relaxed);
+        }
+        self.elapsed_ns.fetch_add(elapsed_ns, Ordering::Relaxed);
+        self.max_ns.fetch_max(elapsed_ns, Ordering::Relaxed);
+    }
+
+    fn lock_wait(&self, waited: std::time::Duration) {
+        self.lock_wait_ns.fetch_add(waited.as_nanos() as u64, Ordering::Relaxed);
+    }
+
+    fn take(&self) -> ProtectSnapshot {
+        ProtectSnapshot {
+            calls: self.calls.swap(0, Ordering::Relaxed),
+            bytes: self.bytes.swap(0, Ordering::Relaxed),
+            failed: self.failed.swap(0, Ordering::Relaxed),
+            elapsed_ns: self.elapsed_ns.swap(0, Ordering::Relaxed),
+            max_ns: self.max_ns.swap(0, Ordering::Relaxed),
+            lock_wait_ns: self.lock_wait_ns.swap(0, Ordering::Relaxed),
+        }
+    }
+}
+
+#[derive(Default)]
+struct ProtectSnapshot {
+    calls: u64,
+    bytes: u64,
+    failed: u64,
+    elapsed_ns: u64,
+    max_ns: u64,
+    lock_wait_ns: u64,
+}
+
+static PROTECT_STATS: [ProtectCounters; PROTECT_SOURCES] =
+    [const { ProtectCounters::new() }; PROTECT_SOURCES];
+
+fn source_index(source: ProtectSource) -> usize {
+    source as usize
+}
+
+fn source_name(source: ProtectSource) -> &'static str {
+    match source {
+        ProtectSource::Title => "title",
+        ProtectSource::OtherOwn => "other-own",
+        ProtectSource::Guard => "watch-guard",
+        ProtectSource::Alias => "watch-alias",
+        ProtectSource::Unguard => "watch-unguard",
+        ProtectSource::Restore => "watch-restore",
+        ProtectSource::KernelGuard => "watch-kernel-guard",
+        ProtectSource::GuardLock => "watch-guard-lock",
+    }
+}
+
+#[inline(always)]
+fn protect_trace_enabled() -> bool {
+    static ENABLED: AtomicU8 = AtomicU8::new(0);
+    match ENABLED.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let value = if std::env::var("VICTORY_PROTECT_TRACE").is_ok_and(|v| v == "1") {
+                2
+            } else {
+                1
+            };
+            let _ = ENABLED.compare_exchange(0, value, Ordering::Relaxed, Ordering::Relaxed);
+            ENABLED.load(Ordering::Relaxed) == 2
+        }
+    }
+}
+
+std::thread_local! {
+    static PROTECT_SOURCE: std::cell::Cell<Option<ProtectSource>> = const { std::cell::Cell::new(None) };
+}
+
+pub(crate) struct ProtectScope {
+    previous: Option<ProtectSource>,
+    active: bool,
+}
+
+#[inline(always)]
+pub(crate) fn protect_scope(source: ProtectSource) -> ProtectScope {
+    if !protect_trace_enabled() {
+        return ProtectScope { previous: None, active: false };
+    }
+    let previous = PROTECT_SOURCE.with(|current| current.replace(Some(source)));
+    ProtectScope { previous, active: true }
+}
+
+impl Drop for ProtectScope {
+    fn drop(&mut self) {
+        if self.active {
+            PROTECT_SOURCE.with(|current| current.set(self.previous));
+        }
+    }
+}
+
+#[inline(always)]
+pub(crate) fn protection_lock_wait(waited: std::time::Duration) {
+    if !protect_trace_enabled() {
+        return;
+    }
+    let source = PROTECT_SOURCE.with(|current| current.get()).unwrap_or(ProtectSource::GuardLock);
+    PROTECT_STATS[source_index(source)].lock_wait(waited);
+}
+
+pub(crate) fn protection_stats_line() {
+    if !protect_trace_enabled() {
+        return;
+    }
+    for source in [
+        ProtectSource::Title,
+        ProtectSource::OtherOwn,
+        ProtectSource::Guard,
+        ProtectSource::Alias,
+        ProtectSource::Unguard,
+        ProtectSource::Restore,
+        ProtectSource::KernelGuard,
+        ProtectSource::GuardLock,
+    ] {
+        let stats = PROTECT_STATS[source_index(source)].take();
+        if stats.calls == 0 && stats.lock_wait_ns == 0 {
+            continue;
+        }
+        tracing::info!(
+            source = source_name(source),
+            calls = stats.calls,
+            successful_bytes = stats.bytes,
+            failed = stats.failed,
+            total_ms = stats.elapsed_ns as f64 / 1e6,
+            max_ms = stats.max_ns as f64 / 1e6,
+            lock_wait_ms = stats.lock_wait_ns as f64 / 1e6,
+            "VirtualProtect diagnostic source (VICTORY_PROTECT_TRACE=1)"
+        );
+    }
+}
 
 macro_rules! wrapped {
     ($($index:literal $name:ident ($($arg:ident: $type:ty),*) $(-> $result:ty)? => $body:expr;)*) => {
@@ -22,6 +188,32 @@ macro_rules! wrapped {
             match index {
                 $($index => wrappers::$name as *const () as usize,)*
                 _ => 0,
+            }
+        }
+
+        fn title_wrapper(index: usize) -> usize {
+            if index == VIRTUAL_PROTECT_INDEX {
+                let wrapper = if protect_trace_enabled() {
+                    virtual_protect_title_traced
+                } else {
+                    virtual_protect_title
+                };
+                wrapper as *const () as usize
+            } else {
+                wrapper(index)
+            }
+        }
+
+        fn own_wrapper(index: usize) -> usize {
+            if index == VIRTUAL_PROTECT_INDEX {
+                let wrapper = if protect_trace_enabled() {
+                    virtual_protect_own_traced
+                } else {
+                    virtual_protect_own
+                };
+                wrapper as *const () as usize
+            } else {
+                wrapper(index)
             }
         }
 
@@ -215,11 +407,61 @@ wrapped! {
 /// The wrappers from here on are there for their real functions only.
 const ONLY_REAL: usize = 29;
 
+unsafe extern "system" fn virtual_protect_title(at: Handle, size: usize, new: u32, old: Handle) -> i32 {
+    virtual_protect(ProtectSource::Title, false, at, size, new, old)
+}
+
+unsafe extern "system" fn virtual_protect_own(at: Handle, size: usize, new: u32, old: Handle) -> i32 {
+    virtual_protect(ProtectSource::OtherOwn, false, at, size, new, old)
+}
+
+unsafe extern "system" fn virtual_protect_title_traced(
+    at: Handle,
+    size: usize,
+    new: u32,
+    old: Handle,
+) -> i32 {
+    virtual_protect(ProtectSource::Title, true, at, size, new, old)
+}
+
+unsafe extern "system" fn virtual_protect_own_traced(at: Handle, size: usize, new: u32, old: Handle) -> i32 {
+    virtual_protect(ProtectSource::OtherOwn, true, at, size, new, old)
+}
+
+fn virtual_protect(fallback: ProtectSource, trace: bool, at: Handle, size: usize, new: u32, old: Handle) -> i32 {
+    use windows_sys::Win32::Foundation::{GetLastError, SetLastError};
+    let timeline = on();
+    if !trace && !timeline {
+        let real: unsafe extern "system" fn(Handle, usize, u32, Handle) -> i32 =
+            unsafe { std::mem::transmute(TABLE[VIRTUAL_PROTECT_INDEX].1.load(Ordering::Relaxed)) };
+        // SAFETY: this wrapper has the function's original signature.
+        return unsafe { real(at, size, new, old) };
+    }
+
+    let started = trace.then(std::time::Instant::now);
+    let t0 = timeline.then(ticks);
+    let real: unsafe extern "system" fn(Handle, usize, u32, Handle) -> i32 =
+        unsafe { std::mem::transmute(TABLE[VIRTUAL_PROTECT_INDEX].1.load(Ordering::Relaxed)) };
+    // SAFETY: this wrapper has the function's original signature.
+    let result = unsafe { real(at, size, new, old) };
+    let error = unsafe { GetLastError() };
+    let elapsed_ns = started.map(|started| started.elapsed().as_nanos() as u64);
+    if let Some(t0) = t0 {
+        kernel("VirtualProtect", size as u64, t0);
+    }
+    if let Some(elapsed_ns) = elapsed_ns {
+        let source = PROTECT_SOURCE.with(|current| current.get()).unwrap_or(fallback);
+        PROTECT_STATS[source_index(source)].call(size, elapsed_ns, result != 0);
+    }
+    unsafe { SetLastError(error) };
+    result
+}
+
 /// Asks the system for the real functions, and points our own import table
-/// at the wrappers: once, if a timeline is wanted.
+/// at the wrappers: once, if a timeline or protection trace is wanted.
 fn arm() -> bool {
     static ONCE: Once = Once::new();
-    if !super::record::wanted() {
+    if !super::record::wanted() && !protect_trace_enabled() {
         return false;
     }
     ONCE.call_once(wrap_own);
@@ -231,7 +473,7 @@ pub(super) fn wrap_own() {
     find_real();
     // SAFETY: our own module's mapped image.
     let changed = unsafe { wrap_imports() };
-    tracing::info!(changed, "the timeline's wrappers are in (VICTORY_TIMELINE)");
+    tracing::info!(changed, "the address-space wrappers are in (VICTORY_TIMELINE/VICTORY_PROTECT_TRACE)");
 }
 
 fn find_real() {
@@ -263,7 +505,7 @@ pub fn import(name: &str, address: usize) -> usize {
     if at.load(Ordering::Relaxed) == 0 {
         at.store(address, Ordering::Relaxed);
     }
-    wrapper(i)
+    title_wrapper(i)
 }
 
 /// Points the entries of our own import table that are in [`TABLE`] at the
@@ -310,7 +552,7 @@ unsafe fn wrap_imports() -> usize {
                 let slot = (at(first) as *mut usize).add(i);
                 let (mut old, mut ignored) = (0, 0);
                 if VirtualProtect(slot.cast(), 8, PAGE_READWRITE, &mut old) != 0 {
-                    (*slot.cast::<AtomicUsize>()).store(wrapper(index), Ordering::SeqCst);
+                    (*slot.cast::<AtomicUsize>()).store(own_wrapper(index), Ordering::SeqCst);
                     VirtualProtect(slot.cast(), 8, old, &mut ignored);
                     changed += 1;
                 }
@@ -319,4 +561,31 @@ unsafe fn wrap_imports() -> usize {
         }
     }
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn virtual_protect_wrapper_index_names_the_expected_import() {
+        assert_eq!(TABLE[VIRTUAL_PROTECT_INDEX].0, "VirtualProtect");
+    }
+
+    #[test]
+    fn protection_stats_count_success_bytes_total_max_and_lock_wait() {
+        let stats = ProtectCounters::new();
+        stats.call(65_536, 100, true);
+        stats.call(131_072, 450, true);
+        stats.call(4096, 250, false);
+        stats.lock_wait(std::time::Duration::from_nanos(800));
+
+        let stats = stats.take();
+        assert_eq!(stats.calls, 3);
+        assert_eq!(stats.bytes, 196_608);
+        assert_eq!(stats.failed, 1);
+        assert_eq!(stats.elapsed_ns, 800);
+        assert_eq!(stats.max_ns, 450);
+        assert_eq!(stats.lock_wait_ns, 800);
+    }
 }
