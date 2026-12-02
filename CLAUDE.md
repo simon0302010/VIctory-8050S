@@ -57,7 +57,7 @@ run_in_background (NOT `&`/nohup: no notification then); user presses F8
 - DO NOT use `VICTORY_CAPTURE_BURST` (whole images per pass): does not fit
   in RAM beside the game (burst1 lost the GPU device and reset the desktop's
   GPU clients; burst3/4 cut every frame). Kept, with a memory budget.
-Disk: ~45 GB free; logs/burst1,3,4 (~7 GB, useless) can go, ask first.
+Disk: ~52 GB free (logs/burst1,3,4 deleted 2026-12-02; burst2 kept: its perf dumps of the freeze).
 Fixed today: capture read-back overrun (`mapped_rows`, crashed a dump).
 The ops listing of the FIRST key frame is cut to 1 op (known, not fixed).
 
