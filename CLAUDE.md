@@ -7,6 +7,18 @@ decided, update the relevant section here **and** the README, then commit.
 
 ## 0000000000000000000000. RESUME HERE (2026-12-01 night): black flicker = OUR TEXTURE QUEUE
 
+**Performance experiment (2026-12-02):** ported the opt-in dominated raw-SRV
+load reuse pass from `lobomfz/VIctory-xmem` (`VICTORY_SHADER_OPT=191`); default
+shader optimization remains 63. Unit tests pass. Muted `state-bench` intro
+runs (`linux/bench-scene.sh ... 20`) were not a valid A/B: first run median
+339 ms/frame while translating 4,306 shaders; repeated after termination,
+median 48 ms and last-seven median 46 ms, with 4,639 translations now cached.
+The historical default was 39-41 ms, but it is not a controlled comparison.
+The user reported lighting initially broken, then improving as shaders warmed;
+visual correctness is not verified. **No performance gain established. Keep
+the pass opt-in; do not make it default.** Do not spend another run on this
+without a fully warmed, controlled A/B and explicit run budget.
+
 **PLAN NOW (2026-12-02, after room1; code first, no run until reported;
 the user hands code steps to Sonnet subagents):**
 1. **Reserve re-arm implemented and verified in the updated build.** In

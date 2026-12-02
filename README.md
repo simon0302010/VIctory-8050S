@@ -72,6 +72,18 @@ more (several runs each: the scene streams, runs differ):
 | + **renderer port 1 back on, through udmabuf** (Wine's section pages as a dma-buf instead of a userptr; patched wineserver, `/dev/udmabuf`) | intro, last 7 lines: **54 / 58 / 63** (3 runs) against 72 / 74 | the title's 185 MB graphics heap in place: it was copied 15 times a frame (2.8 GB) while driving; frames over 100 ms about halved; no stall after loading (the userptr version stalled 0.3-1.3 s) |
 | + list calls written down and translated by threads of ours, six helper threads, no waits for flights behind copies at their place or for unwatched memory, **the relay's fetches on the copy queue** (2026-11-29) | intro, whole runs: **40.9 / 41.8** (last 7 lines 39.0 / 40.1) against 47.7 / 50.5 the same morning | the title polls our fences (MONITORX/MWAITX on their value), which are set when a flight has landed; the fetch for landing stood behind the next frame's work on the drawing queue. The card is now busy 80-82% of a frame (70-75 before). A 7-minute city drive: median 63.5 ms (p90 73.5) against 76-85 in earlier drives, frames over 100 ms 6% (8.5-13%) |
 
+**Experimental shader optimization (2026-12-02):** `VICTORY_SHADER_OPT=191`
+enables reuse of raw SRV loads across dominated blocks when no intervening
+write or barrier exists. It is off by default. Its regression tests pass, but
+two short intro runs did not establish a performance gain: the first had a
+339 ms median while compiling 4,306 translations; after that run, the second
+had a 48 ms median (46 ms over its last seven frame lines), and the shader
+translation count was still increasing (4,639). The historical default runs
+were 39-41 ms, but are not a controlled comparison. The user observed lighting
+initially broken and then improving during warm-up; visual correctness is not
+verified. Do not enable this by default or treat these timings as a measured
+win.
+
 Where a frame goes now (frame lines, once the world has streamed in: 55-80
 ms, up to 18 fps): the card is busy about 63% of a frame (~35 ms); of the
 ~21 ms it idles, ~16 ms is our submitting thread preparing (refreshes of
