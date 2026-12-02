@@ -7,6 +7,18 @@ decided, update the relevant section here **and** the README, then commit.
 
 ## 0000000000000000000000. RESUME HERE (2026-12-01 night): black flicker = OUR TEXTURE QUEUE
 
+**CONFIRMED 2026-12-02 (run queue1, run-1796195818, user's highway drive,
+VICTORY_MISSING_COLOR=1, F8 at frames 5396/5458/5616): yellow = slots HELD
+for want of room on the card.** New queue line at each press: held 3,260 /
+336 / 4,813 and the shots match (5616: overpasses, barriers, verges solid
+yellow; 5458: little yellow). Real "waiting for their memory" only 13-146.
+"no room for more" from 07:18:29 (1 min after load), 592k refusals by the
+end. Card 6,974 of 8,406 MB in use, yet no room: room() counts a 3 GB
+target reserve, so title-filled textures get ~2.4 GB (19.7k alive) against
+40 GB of title textures without a host copy; 160k let go / 42k made again.
+Next: the policy fix (room()/reserve on this unified-memory machine,
+held slots first), then one session to verify.
+
 **Update 2026-12-02 (plan step 1, read from run-1796159010, code only):**
 - The old "waiting for their memory" count included slots uploaded whole and
   waiting for a recheck, so it was inflated. The queue line now counts them
