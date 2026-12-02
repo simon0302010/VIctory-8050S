@@ -9,12 +9,14 @@ decided, update the relevant section here **and** the README, then commit.
 
 **PLAN NOW (2026-12-02, after room1; code first, no run until reported;
 the user hands code steps to Sonnet subagents):**
-1. Reserve re-arm (the last yellow road, room1 frame 13263): in
-   resource.rs `targets_room_kept`, when host-written targets grow after
-   settling, keep only the growth seen plus a margin (e.g. 256 MB + growth),
-   never the full 3 GB minus alive again; old rule stays reachable
-   (VICTORY_TARGETS_ROOM_SETTLE_S=0). Check the eviction (1.5 s idle) does
-   not drop copies the scene still uses in such a burst.
+1. **Reserve re-arm implemented; targeted type-check/test and critique pass,
+   no game run.** In `resource.rs`, after a settled reserve sees a >=64 MB
+   target increase, keep the 256 MB margin plus growth since the last settled
+   baseline, capped at the original remaining reserve. The reserve state is
+   mutex-protected because room checks can run concurrently. `let_go_idle`
+   still requires idle time and no list/slot references before releasing a
+   host copy; this was verified from its guards, not in a drive. Next: report
+   this code change before any game run, then proceed to step 2.
 2. Magenta source: give `texture_slot_gone` (memory unmapped 3 s ->
    null) and slots nulled because their host copy was let go (if that path
    exists) their own colours in `missing_colors`, apart from stale blanking

@@ -1915,18 +1915,50 @@ pub(crate) fn targets_room_kept() -> u64 {
     if settle_ms == 0 {
         return kept;
     }
-    // Highest target bytes seen and when they last grew by 64 MB or more.
-    static PEAK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    static GREW_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let now = crate::host::now_ms().max(1);
-    let peak = PEAK.load(Relaxed);
-    if targets >= peak.saturating_add(64 << 20) || GREW_MS.load(Relaxed) == 0 {
-        PEAK.store(targets, Relaxed);
-        GREW_MS.store(now, Relaxed);
+    // Room checks can run concurrently; keep the baseline and settle timer atomic as a unit.
+    static STATE: std::sync::OnceLock<std::sync::Mutex<TargetRoomState>> =
+        std::sync::OnceLock::new();
+    let mut state = STATE
+        .get_or_init(|| std::sync::Mutex::new(TargetRoomState::default()))
+        .lock()
+        .unwrap();
+    let reserve = state.reserve(kept, settled, targets, now, settle_ms);
+    TARGETS_SETTLED.store(state.settled, Relaxed);
+    reserve
+}
+
+#[cfg(windows)]
+#[derive(Default)]
+struct TargetRoomState {
+    peak: u64,
+    grew_ms: u64,
+    settled_targets: Option<u64>,
+    settled: bool,
+}
+
+#[cfg(windows)]
+impl TargetRoomState {
+    fn reserve(&mut self, kept: u64, margin: u64, targets: u64, now: u64, settle_ms: u64) -> u64 {
+        if targets >= self.peak.saturating_add(64 << 20) || self.grew_ms == 0 {
+            self.peak = targets;
+            self.grew_ms = now;
+        }
+        let settled_now = now.saturating_sub(self.grew_ms) >= settle_ms;
+        if settled_now {
+            if !self.settled {
+                self.settled_targets = Some(targets);
+                self.peak = targets;
+            }
+            self.settled = true;
+            kept.min(margin)
+        } else {
+            self.settled = false;
+            self.settled_targets.map_or(kept, |baseline| {
+                kept.min(margin.saturating_add(targets.saturating_sub(baseline)))
+            })
+        }
     }
-    let settled_now = now.saturating_sub(GREW_MS.load(Relaxed)) >= settle_ms;
-    TARGETS_SETTLED.store(settled_now, Relaxed);
-    if settled_now { kept.min(settled) } else { kept }
 }
 
 /// Whether [`targets_room_kept`] has shrunk the reserve (targets quiet).
@@ -3647,6 +3679,57 @@ pub(crate) fn test_buffer(width: u64) -> This {
 mod tests {
     use super::*;
     use crate::object::slot;
+
+    #[test]
+    fn target_reserve_rearms_only_for_growth_after_settling() {
+        let mib = 1 << 20;
+        let mut state = TargetRoomState::default();
+        let kept = 1700 * mib;
+        let margin = 256 * mib;
+        let baseline = 1322 * mib;
+        let settle_ms = 20_000;
+
+        assert_eq!(
+            state.reserve(kept, margin, baseline, 1, settle_ms),
+            kept
+        );
+        assert_eq!(
+            state.reserve(kept, margin, baseline, 20_001, settle_ms),
+            margin
+        );
+        assert_eq!(
+            state.reserve(kept, margin, baseline + 51 * mib, 20_002, settle_ms),
+            margin
+        );
+        assert_eq!(
+            state.reserve(kept, margin, baseline + 71 * mib, 20_003, settle_ms),
+            margin + 71 * mib
+        );
+        assert_eq!(
+            state.reserve(kept, margin, baseline + 71 * mib, 40_003, settle_ms),
+            margin
+        );
+        assert_eq!(
+            state.reserve(
+                kept,
+                margin,
+                baseline + 71 * mib + 70 * mib,
+                40_004,
+                settle_ms
+            ),
+            margin + 70 * mib
+        );
+        assert_eq!(
+            state.reserve(
+                200 * mib,
+                margin,
+                baseline + 71 * mib + 70 * mib,
+                40_005,
+                settle_ms
+            ),
+            200 * mib
+        );
+    }
 
     #[test]
     fn a8_unorm_is_not_in_the_r8_typeless_family() {

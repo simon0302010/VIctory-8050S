@@ -189,6 +189,12 @@ What was found on the way, measured:
   `sudo linux/tune-memory.sh` is a mitigation (kernel keeps ~1 GB free in the
   background); the fix (no allocations on a frame's path, less memory) is open.
 - **Memory**: 6.4 GB swapped out in a 10-minute city drive; ~4 GB free.
+- **Texture reserve after target growth**: after host-written targets have
+  been quiet for 20 s, the texture queue keeps a 256 MiB margin. If targets
+  then grow by at least 64 MiB, the reserve re-arms to that margin plus the
+  growth since settling, capped by the configured remaining reserve, instead
+  of reserving all unused target capacity again. The code and focused test
+  pass; this policy has not yet been checked in a drive.
 - **Black flicker** on roads, walls, the player's shirt: not missing
   textures (`VICTORY_MISSING_COLOR=1` shows empty texture slots in magenta,
   yellow or cyan; the flicker stays black). Daytime: no sun shadows beyond
