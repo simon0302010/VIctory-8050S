@@ -193,8 +193,11 @@ What was found on the way, measured:
   been quiet for 20 s, the texture queue keeps a 256 MiB margin. If targets
   then grow by at least 64 MiB, the reserve re-arms to that margin plus the
   growth since settling, capped by the configured remaining reserve, instead
-  of reserving all unused target capacity again. The code and focused test
-  pass; this policy has not yet been checked in a drive.
+  of reserving all unused target capacity again. In the updated-build
+  user-save run, targets grew from 1,163 to 1,240 MiB after settling; the
+  reserve rose from 256 to 333 MiB, with no refusals or evictions, then
+  settled back to 256 MiB. This confirms the reserve policy; no F8 capture
+  was made to verify the road's appearance.
 - **Black flicker** on roads, walls, the player's shirt: not missing
   textures (`VICTORY_MISSING_COLOR=1` shows empty texture slots in magenta,
   yellow or cyan; the flicker stays black). Daytime: no sun shadows beyond

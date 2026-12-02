@@ -9,14 +9,19 @@ decided, update the relevant section here **and** the README, then commit.
 
 **PLAN NOW (2026-12-02, after room1; code first, no run until reported;
 the user hands code steps to Sonnet subagents):**
-1. **Reserve re-arm implemented; targeted type-check/test and critique pass,
-   no game run.** In `resource.rs`, after a settled reserve sees a >=64 MB
-   target increase, keep the 256 MB margin plus growth since the last settled
-   baseline, capped at the original remaining reserve. The reserve state is
-   mutex-protected because room checks can run concurrently. `let_go_idle`
-   still requires idle time and no list/slot references before releasing a
-   host copy; this was verified from its guards, not in a drive. Next: report
-   this code change before any game run, then proceed to step 2.
+1. **Reserve re-arm implemented and verified in the updated build.** In
+   `resource.rs`, after a settled reserve sees a >=64 MB target increase,
+   keep the 256 MB margin plus growth since the last settled baseline, capped
+   at the original remaining reserve. The reserve state is mutex-protected
+   because room checks can run concurrently. `let_go_idle` still requires
+   idle time and no list/slot references before releasing a host copy.
+   **run-1796199677:** after settling at 1,163 MB host-written targets, growth
+   to 1,240 MB re-armed the reserve from 256 to 333 MB (256 + 77), with
+   `room=true`, 0 refusals and 0 evictions; it settled back to 256 MB at
+   1,241 MB. No F8 capture was made, so the road's visual result is
+   unverified. Earlier run-1796199122 used the stale installed build and is
+   not evidence for this fix. Next: do step 2's missing-colour attribution,
+   then repeat the diagnostic capture in step 3.
 2. Magenta source: give `texture_slot_gone` (memory unmapped 3 s ->
    null) and slots nulled because their host copy was let go (if that path
    exists) their own colours in `missing_colors`, apart from stale blanking
