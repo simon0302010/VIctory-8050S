@@ -787,6 +787,17 @@ fn full_card_pass() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_FULL_CARD_PASS").is_none_or(|v| v != "0"))
 }
 
+/// The most frames a slot refused for want of room is held back
+/// (`VICTORY_HOLD_FRAMES`, 48; 0: as long as before, `most`, up to 256).
+/// Room again wakes held slots at once anyway.
+fn held_frames() -> u64 {
+    static N: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    match *N.get_or_init(|| std::env::var("VICTORY_HOLD_FRAMES").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(48)) {
+        0 => u64::MAX,
+        n => n,
+    }
+}
+
 /// Whether a texture that has its host copy is still brought up to date
 /// while the card has no room for new ones (`VICTORY_REUPLOAD_WHEN_FULL=0`:
 /// no).
@@ -2645,12 +2656,13 @@ impl State {
                 if !has_its_texture {
                     refused += 1;
                     HEAP_TEXTURES_REFUSED[0].fetch_add(1, Ordering::Relaxed);
+                    crate::resource::ROOM_PRESSURE.fetch_add(1, Ordering::Relaxed);
                     if full_card_pass() {
                         HEAP_TEXTURES_REFUSED[1].fetch_add(1, Ordering::Relaxed);
                         // Held back for the frames of about four seconds
                         // (`most`), or until the card has room; the pass
                         // goes on, within a count that bounds one pass.
-                        host.texture_slot_held(index, write, frame + most);
+                        host.texture_slot_held(index, write, frame + most.min(held_frames()));
                         if refused > 1024 {
                             break;
                         }

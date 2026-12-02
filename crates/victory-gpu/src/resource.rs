@@ -1900,8 +1900,45 @@ pub(crate) fn targets_room_kept() -> u64 {
     });
     // Every host texture's bytes less those of the copies the title fills.
     let targets = HOST_TEXTURES[1].load(Relaxed).saturating_sub(KINDS[1].load(Relaxed));
-    most.saturating_sub(targets)
+    let kept = most.saturating_sub(targets);
+    // Once the targets have stopped growing the rest of the reserve is not
+    // coming (run queue1: targets 1.4 GB alive, 1.7 GB still kept for 4
+    // minutes, textures capped far under the budget, 592k refusals): it
+    // shrinks to a small margin. `VICTORY_TARGETS_ROOM_SETTLE_S` (20) is the
+    // quiet time; 0: the reserve stays, as before.
+    // `VICTORY_TARGETS_ROOM_SETTLED_MB` (256) is what stays kept after it.
+    static CONF: std::sync::OnceLock<(u64, u64)> = std::sync::OnceLock::new();
+    let (settle_ms, settled) = *CONF.get_or_init(|| {
+        let n = |k: &str, d: u64| std::env::var(k).ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(d);
+        (n("VICTORY_TARGETS_ROOM_SETTLE_S", 20) * 1000, n("VICTORY_TARGETS_ROOM_SETTLED_MB", 256) << 20)
+    });
+    if settle_ms == 0 {
+        return kept;
+    }
+    // Highest target bytes seen and when they last grew by 64 MB or more.
+    static PEAK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static GREW_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = crate::host::now_ms().max(1);
+    let peak = PEAK.load(Relaxed);
+    if targets >= peak.saturating_add(64 << 20) || GREW_MS.load(Relaxed) == 0 {
+        PEAK.store(targets, Relaxed);
+        GREW_MS.store(now, Relaxed);
+    }
+    let settled_now = now.saturating_sub(GREW_MS.load(Relaxed)) >= settle_ms;
+    TARGETS_SETTLED.store(settled_now, Relaxed);
+    if settled_now { kept.min(settled) } else { kept }
 }
+
+/// Whether [`targets_room_kept`] has shrunk the reserve (targets quiet).
+#[cfg(windows)]
+pub(crate) static TARGETS_SETTLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Refusals of the texture queue since the last sweep ([`let_go_idle`]),
+/// and since the start the copies let go for them and their bytes.
+#[cfg(windows)]
+pub(crate) static ROOM_PRESSURE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(windows)]
+pub(crate) static EVICTED_FOR_ROOM: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
 /// [`room`] as it was at most a tenth of a second ago, for a question
 /// asked of many textures a frame ([`room`] asks the system each time).
@@ -2211,12 +2248,25 @@ pub(crate) fn let_go_idle() -> bool {
     static KEEP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let keep = *KEEP
         .get_or_init(|| !matches!(std::env::var("VICTORY_TEXTURE_KEEP").as_deref(), Ok("0") | Ok("1")));
+    let mut pressure = false;
     let (idle_ms, most) = match memory {
         Some([budget, used, ..]) if keep => {
             let used = used.saturating_sub(crate::pool::texture_room())
                 + crate::shadow::card_room_kept()
                 + targets_room_kept();
-            crate::host::vram_keep(budget, used)
+            let (idle_ms, most) = crate::host::vram_keep(budget, used);
+            // Textures were refused since the last sweep and the card is
+            // near its line: let go of what has been idle a short while, so
+            // a texture asked for now gets the room, not nothing for 256
+            // frames. `VICTORY_TEXTURE_EVICT_FOR_ROOM=0`: as before.
+            let asked = ROOM_PRESSURE.swap(0, Relaxed);
+            let share = |percent: u64| budget / 100 * percent;
+            if asked > 0 && evict_for_room() && used >= share(86) {
+                pressure = true;
+                (idle_ms.min(1500), used.saturating_sub(share(83)).min(most))
+            } else {
+                (idle_ms, most)
+            }
         }
         _ => (crate::host::vram_idle_ms(memory), u64::MAX),
     };
@@ -2287,9 +2337,14 @@ pub(crate) fn let_go_idle() -> bool {
             if first.is_none() {
                 first = Some(at);
             }
+            if pressure {
+                EVICTED_FOR_ROOM[0].fetch_add(1, Relaxed);
+                EVICTED_FOR_ROOM[1].fetch_add(host.bytes, Relaxed);
+            }
             crate::host::retire(host);
         }
     }
+    room_line(memory);
     SWEPT_US[0].fetch_add(1, Relaxed);
     SWEPT_US[1].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
     SWEPT_US[2].fetch_max(began.elapsed().as_micros() as u64, Relaxed);
@@ -2304,6 +2359,41 @@ pub(crate) fn let_go_idle() -> bool {
         });
     }
     done
+}
+
+#[cfg(windows)]
+fn evict_for_room() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_EVICT_FOR_ROOM").is_none_or(|v| v != "0"))
+}
+
+/// Every five seconds: what [`room`] decides by.
+#[cfg(windows)]
+fn room_line(memory: Option<[u64; 4]>) {
+    use std::sync::atomic::Ordering::Relaxed;
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = crate::host::now_ms();
+    let last = LAST.load(Relaxed);
+    if now.saturating_sub(last) < 5000 || LAST.compare_exchange(last, now, Relaxed, Relaxed).is_err() {
+        return;
+    }
+    let Some([budget, used, ..]) = memory else { return };
+    let mb = |b: u64| b >> 20;
+    tracing::info!(
+        budget_mb = mb(budget),
+        in_use_mb = mb(used),
+        own_free_blocks_mb = mb(crate::pool::texture_room()),
+        card_buffers_kept_mb = mb(crate::shadow::card_room_kept()),
+        targets_reserve_mb = mb(targets_room_kept()),
+        targets_settled = TARGETS_SETTLED.load(Relaxed),
+        title_filled_mb = mb(KINDS[1].load(Relaxed)),
+        host_written_mb = mb(HOST_TEXTURES[1].load(Relaxed).saturating_sub(KINDS[1].load(Relaxed))),
+        room = room(memory),
+        refusals = crate::draw::HEAP_TEXTURES_REFUSED[0].load(Relaxed),
+        evicted_for_room = EVICTED_FOR_ROOM[0].load(Relaxed),
+        evicted_for_room_mb = mb(EVICTED_FOR_ROOM[1].load(Relaxed)),
+        "texture room: the inputs of the card's room test"
+    );
 }
 
 /// Textures [`let_go_idle`] looks at in one call.

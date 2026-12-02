@@ -19,6 +19,24 @@ target reserve, so title-filled textures get ~2.4 GB (19.7k alive) against
 Next: the policy fix (room()/reserve on this unified-memory machine,
 held slots first), then one session to verify.
 
+**Fix 2026-12-02 (room policy, built, not run).** Rule found: resource.rs
+`room()`: (in use - own free blocks) + card_room_kept + `targets_room_kept()`
+< 90% of budget. The 3 GB target reserve is not double counted, but it never
+shrinks: with only 1.4 GB of targets alive 1.7 GB stayed kept for good. Changes:
+(1) once the targets' bytes have not grown by 64 MB for 20 s, the reserve
+shrinks to 256 MB (`VICTORY_TARGETS_ROOM_SETTLE_S`=20, 0 = old rule;
+`VICTORY_TARGETS_ROOM_SETTLED_MB`=256); (2) refusals now make the sweep
+(`let_go_idle`) let go copies idle 1.5 s (not 3-5 s) while in use >= 86% of
+the budget, down to 83% (`VICTORY_TEXTURE_EVICT_FOR_ROOM=0` = old);
+(3) refused slots are held at most 48 frames, not up to 256
+(`VICTORY_HOLD_FRAMES`, 0 = old). Budget percent unchanged (90), SPARE_RAM
+untouched. New log line every 5 s: "texture room: the inputs of the card's room
+test" (budget, in_use, reserve, settled, title_filled, host_written, room,
+refusals, evicted_for_room). Next session: refusals should stop growing after
+the load, targets_settled true, room true, queue line's held count near 0,
+yellow gone; if in_use stays under budget but memory/freeze trouble returns,
+raise SETTLE_S or SETTLED_MB.
+
 **Update 2026-12-02 (plan step 1, read from run-1796159010, code only):**
 - The old "waiting for their memory" count included slots uploaded whole and
   waiting for a recheck, so it was inflated. The queue line now counts them
