@@ -197,7 +197,8 @@ What was found on the way, measured:
   user-save run, targets grew from 1,163 to 1,240 MiB after settling; the
   reserve rose from 256 to 333 MiB, with no refusals or evictions, then
   settled back to 256 MiB. This confirms the reserve policy; no F8 capture
-  was made to verify the road's appearance.
+  was made, but the user reported seeing no more yellow parts in the
+  debug-colored run.
 - **Black flicker** on roads, walls, the player's shirt: not missing
   textures (`VICTORY_MISSING_COLOR=1` shows empty texture slots in magenta,
   yellow or cyan; the flicker stays black). Daytime: no sun shadows beyond
