@@ -47,6 +47,18 @@ at 2.1-3.2 GiB, with 1.9-2.1 GiB game swap. The candidate was removed; no
 5 ms performance gain was established. Do not retain or pursue this
 deduplication without a new hypothesis.
 
+**Further frame-time experiments (2026-12-02 late):** on the isolated
+`perf-experiments-20261202` branch, batching adjacent `VirtualProtect`
+changes initially hit a read-only write (`run-1796251644`). A per-block
+fallback allowed the A/B to complete, but last-seven medians were
+A = 40.9/41.5/40.9 ms (overall 40.9) and B = 41.7/41.1/40.6 ms
+(overall 41.1); p99s varied inconsistently and B's worst frame was 927 ms
+vs A's 818 ms. The candidate was removed. `VICTORY_VIEW_GUARD=0` was also
+rejected: comparison captures showed a detached head/neck in B
+(`run-1796253114`) but not control (`run-1796252953`). No optimization is
+retained; the experiment branch was restored to baseline. Do not disable
+alias guards or batch protection changes without a new correctness argument.
+
 **PLAN NOW (2026-12-02, after room1; code first, no run until reported;
 the user hands code steps to Sonnet subagents):**
 1. **Reserve re-arm implemented and verified in the updated build.** In

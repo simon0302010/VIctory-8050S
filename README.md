@@ -106,6 +106,15 @@ setting: last-seven medians A = 42.1/40.5/41.3 ms, B = 42.2/40.9/41.8 ms
 (overall medians 41.3 vs 41.8 ms). The candidate was removed; this did not
 produce the requested 5 ms gain.
 
+**Additional frame-time experiments (2026-12-02):** batching adjacent
+`VirtualProtect` changes was tested three times per setting after an initial
+attempt hit a read-only write. The completed A/B last-seven medians were
+40.9/41.5/40.9 ms for A (overall 40.9) and 41.7/41.1/40.6 ms for B
+(overall 41.1); p99s varied and B's worst frame was higher. The change was
+removed. Disabling alias guards (`VICTORY_VIEW_GUARD=0`) produced a detached
+head/neck in a capture, so that experiment was rejected as incorrect. No
+performance optimization is retained from these trials.
+
 Where a frame goes now (frame lines, once the world has streamed in: 55-80
 ms, up to 18 fps): the card is busy about 63% of a frame (~35 ms); of the
 ~21 ms it idles, ~16 ms is our submitting thread preparing (refreshes of
