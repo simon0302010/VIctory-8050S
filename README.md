@@ -88,10 +88,12 @@ win.
 (last seven frame lines). Two four-frame timeline samples averaged 42.4 ms
 and 38.9 ms. One sampled 62.9 ms frame spent 16 ms in the title's
 `CopyPageMappings` callback; the run also reached 1.5 GB available RAM and
-1.9 GB swap. `VICTORY_MAP_BATCH=1` is a new, default-off experiment that uses
-the existing grouped page-mapping path with one mapping thread, potentially
-reducing per-range setup. It has not been run in-game; no performance gain is
-claimed.
+1.9 GB swap. A default-off `VICTORY_MAP_BATCH=1` A/B exercised the existing
+grouped page-mapping path with one mapper thread: the last-seven median was
+42.2 ms versus 41.0 ms in the default run, so no improvement was observed.
+The batch run also had more frames over 100 ms (93 versus 70), but each side
+was a single run under different memory pressure; this does not establish a
+regression. Keep the switch off and do not claim a performance gain.
 
 Where a frame goes now (frame lines, once the world has streamed in: 55-80
 ms, up to 18 fps): the card is busy about 63% of a frame (~35 ms); of the
