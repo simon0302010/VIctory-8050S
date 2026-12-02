@@ -9770,6 +9770,10 @@ impl Meter {
                         [0, 1, 2].map(|i| crate::draw::HEAP_TEXTURES_PARTLY[i].load(Ordering::Relaxed));
                     let [stale_nulls, unmapped_nulls, unavailable_views] =
                         [0, 1, 2].map(|i| crate::descriptor::host::NULL_CAUSES[i].load(Ordering::Relaxed));
+                    let [stale_colored, unmapped_colored, unavailable_colored] =
+                        [0, 1, 2].map(|i| crate::descriptor::host::NULL_COLORED[i].load(Ordering::Relaxed));
+                    let [stale_uncolored, unmapped_uncolored, unavailable_uncolored] =
+                        [0, 1, 2].map(|i| crate::descriptor::host::NULL_UNCOLORED[i].load(Ordering::Relaxed));
                     tracing::info!(
                         "textures picked by index, the queue: {queued} slots, {due} of them due (the oldest written {oldest} frames ago), \
                          {away} waiting for their memory, {partly} uploaded in part, {rechecking} uploaded whole and waiting for a recheck, \
@@ -9778,8 +9782,10 @@ impl Meter {
                          as read through a table, {parts} uploads of textures not all mapped ({tails} of them without their first page), \
                          {same} looks that found no more mapped; {} stale candidates identified by a newer view of other memory there, \
                          {} ranges of memory mapped, unmapped or written under texture views ({} dropped), {} slots made due by them, \
-                         {} memory-away timeout hits; actual texture nulls by cause (stale/unmapped/view unavailable): \
-                         {stale_nulls}/{unmapped_nulls}/{unavailable_views}",
+                         {} memory-away timeout hits; texture null operations by cause \
+                         (stale/unmapped/view unavailable): {stale_nulls}/{unmapped_nulls}/{unavailable_views}; \
+                         debug markers installed: {stale_colored}/{unmapped_colored}/{unavailable_colored}; \
+                         no marker installed: {stale_uncolored}/{unmapped_uncolored}/{unavailable_uncolored}",
                         crate::draw::HEAP_TEXTURES_TABLED.load(Ordering::Relaxed),
                         crate::descriptor::host::TABLED_WRITES[0].load(Ordering::Relaxed),
                         crate::descriptor::host::TABLED_WRITES[1].load(Ordering::Relaxed),

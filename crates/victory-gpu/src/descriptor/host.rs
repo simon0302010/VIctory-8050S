@@ -529,6 +529,10 @@ impl NullCause {
 
 pub(crate) static NULL_CAUSES: [std::sync::atomic::AtomicU64; 3] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+pub(crate) static NULL_COLORED: [std::sync::atomic::AtomicU64; 3] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+pub(crate) static NULL_UNCOLORED: [std::sync::atomic::AtomicU64; 3] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 
 /// A 1x1 RGBA8 texture of colour `rgba` (one of the constants above).
 fn colored(rgba: u32) -> Option<&'static ID3D12Resource> {
@@ -2775,7 +2779,12 @@ impl HostHeap {
         NULL_CAUSES[cause.index()].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         match view_at(key as u32, (key >> 32) as u32) {
             Some(view) => null_for_cause(&view, self.at(index), cause),
-            None => null_view(self.at(index)),
+            None => {
+                if missing_colors() {
+                    NULL_UNCOLORED[cause.index()].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+                null_view(self.at(index));
+            }
         }
         self.put(index);
         self.clear_twin(index);
@@ -5263,11 +5272,12 @@ fn null_for(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) {
 }
 
 fn null_for_cause(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE, cause: NullCause) {
-    if missing_colors()
-        && is_texture_view(view)
-        && colored_for(view, at, cause.color(), false).is_some()
-    {
-        return;
+    if missing_colors() && is_texture_view(view) {
+        if colored_for(view, at, cause.color(), false).is_some() {
+            NULL_COLORED[cause.index()].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return;
+        }
+        NULL_UNCOLORED[cause.index()].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
     null_for_default(view, at);
 }

@@ -205,8 +205,11 @@ What was found on the way, measured:
   neither count represented confirmed nulls, so they do not identify the
   pictured slots. The diagnostics now color stale blanking orange,
   memory-away nulling blue, and generic texture-view failures magenta; the
-  next capture on the updated build should identify the cause before the
-  nulling rule is changed.
+  first updated-build run (`run-1796203210`) completed normally, but its F8
+  pair showed no colored regions. It counted 6,098 stale, 39 unmapped, and
+  20,120,271 generic null operations; the generic count includes repeated
+  calls, not unique slots. A follow-up diagnostic now counts markers actually
+  installed vs. unable to color, before changing the nulling rule.
 - **Black flicker** on roads, walls, the player's shirt: not missing
   textures (`VICTORY_MISSING_COLOR=1` shows empty texture slots in magenta,
   yellow or cyan; the flicker stays black). Daytime: no sun shadows beyond

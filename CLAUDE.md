@@ -30,7 +30,13 @@ the user hands code steps to Sonnet subagents):**
    lines now report actual nulled slots by cause. Do not change the nulling
    rule until a capture identifies the cause. No separate null-on-copy-eviction
    path was found: `let_go_idle` requires the host copy to have no other
-   strong references, so a descriptor-held copy prevents eviction.
+   strong references, so a descriptor-held copy prevents eviction. The first
+   updated-build run (`run-1796203210`) ended normally at the wrapper's
+   7-minute limit; its only F8 pair (frames 4583-4584) shows no colored
+   textures. The old run's 6,098 stale and 39 unmapped counts are null
+   operations; its 20.1M generic count is repeated calls, not unique slots.
+   The next diagnostics also count markers successfully installed vs. unable
+   to color, so don't interpret the old generic count as visible failures.
 3. One user session (drive.sh, DRIVE_AUDIO=1 VICTORY_MISSING_COLOR=1, F8 a
    few times on the highway/bridge): success = no yellow road in any shot,
    refusals flat after load, magenta cause named by colour. This run still
@@ -62,6 +68,14 @@ reported cumulative stale candidates of 121,239, 125,786, 129,471, and
 actual null counts, so the apparent difference does not identify the
 pictured slots. The latest run (`run-1796199677`) has no F8 captures; the
 next attribution must use the new colors on the updated build.
+
+**First cause-color run (2026-12-02, `run-1796203210`):** completed normally
+after 7 minutes; F8 at frames 4583-4584 captured a parked pickup with no
+colored regions. The queue reported 6,098 stale null operations, 39
+unmapped-timeout null operations, and 20,120,271 generic texture-null
+operations. Generic operations can repeat and are not unique missing slots.
+Added cumulative counts of debug markers installed or not colorable to the
+next build. This run does not reproduce/attribute the vehicle magenta.
 
 **CONFIRMED 2026-12-02 (run queue1, run-1796195818, user's highway drive,
 VICTORY_MISSING_COLOR=1, F8 at frames 5396/5458/5616): yellow = slots HELD
