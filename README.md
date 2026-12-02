@@ -259,11 +259,11 @@ What was found on the way, measured:
   beyond ~5 m: all four cascades are drawn, but far shadows use the title's
   ray-traced passes (`CS_RTDistantShadowTrace*`, `CS_RaytraceShadows_Mixed`),
   whose rays miss here.
-- **Airborne triangles/planes:** the user reports random triangles flickering
-  through the air, connecting unrelated world objects and sometimes
-  obstructing the whole frame (2026-12-02). Not yet captured or traced; this
-  is distinct from the road texture-queue issue. Capture while visible and
-  trace the responsible operation and its geometry/indirect inputs.
+- **Airborne triangles/planes:** a longstanding issue; the user confirms
+  random triangles flicker through the air, connect unrelated world objects,
+  and sometimes obstruct the whole frame. Not yet captured or traced; this is
+  distinct from the road texture-queue issue. Capture while visible and trace
+  the responsible operation and its geometry/indirect inputs.
 - **Disco sparkles on glass**: DIRTY FIX (default, `VICTORY_GLASS_DIRTY_FIX=0`
   turns it off): the glass shader runs without its reflection probes, spot and
   point lights and light-probe light, the three parts found to make them (glass
