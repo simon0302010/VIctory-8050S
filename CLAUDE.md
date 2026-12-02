@@ -19,17 +19,19 @@ visual correctness is not verified. **No performance gain established. Keep
 the pass opt-in; do not make it default.** Do not spend another run on this
 without a fully warmed, controlled A/B and explicit run budget.
 
-**Intro mapping A/B (2026-12-02):** baseline `run-1796215681` had a
-last-seven median of 41.0 ms; its timeline samples averaged 42.4 ms at 75 s
-and 38.9 ms at 95 s. One 62.9 ms frame spent 16 ms in the title's
-`CopyPageMappings` callback. The machine had 1.5 GB minimum available RAM
-and 1.9 GB swap. Added default-off `VICTORY_MAP_BATCH=1` to exercise the
-existing grouped mapping path with one mapper thread. Its focused
-Windows-target alias test passed with `VICTORY_MAP_THREADS=1`, but the
-in-game run `run-1796216259` did not improve: last-seven median 42.2 ms,
-93 frames over 100 ms versus 70 in the baseline. This is only one run per
-side, with differing memory pressure; no regression is established either.
-Keep the switch off; no gain measured. Stop here under the current run budget.
+**Intro profile and page-mapping A/B (2026-12-02):** baseline
+`run-1796215681` had a last-seven median of 41.0 ms; its timeline samples
+averaged 42.4 ms at 75 s and 38.9 ms at 95 s. One 62.9 ms frame spent 16 ms
+in the title's `CopyPageMappings` callback. Three alternating 20-line runs
+per setting, all with `VICTORY_MAP_THREADS=1`, compared default mapping (A)
+against the grouped path forced on one thread (B):
+`A1/A2/A3 = 41.0/41.8/43.3 ms`,
+`B1/B2/B3 = 45.1/44.6/44.4 ms` (last-seven medians). Median of those
+medians: 41.8 ms A vs 44.6 ms B; each B run was slower than its paired A run.
+The diagnostic's median 5-second p99s were 116/113/110 ms A and 303/138/179
+ms B; machine memory pressure varied. The experimental `VICTORY_MAP_BATCH`
+path was removed after this measured regression. Do not retry without a new
+hypothesis.
 
 **PLAN NOW (2026-12-02, after room1; code first, no run until reported;
 the user hands code steps to Sonnet subagents):**

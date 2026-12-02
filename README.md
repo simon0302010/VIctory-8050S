@@ -84,16 +84,15 @@ initially broken and then improving during warm-up; visual correctness is not
 verified. Do not enable this by default or treat these timings as a measured
 win.
 
-**Intro profile (2026-12-02):** a warmed default run ended around 41 ms/frame
-(last seven frame lines). Two four-frame timeline samples averaged 42.4 ms
-and 38.9 ms. One sampled 62.9 ms frame spent 16 ms in the title's
-`CopyPageMappings` callback; the run also reached 1.5 GB available RAM and
-1.9 GB swap. A default-off `VICTORY_MAP_BATCH=1` A/B exercised the existing
-grouped page-mapping path with one mapper thread: the last-seven median was
-42.2 ms versus 41.0 ms in the default run, so no improvement was observed.
-The batch run also had more frames over 100 ms (93 versus 70), but each side
-was a single run under different memory pressure; this does not establish a
-regression. Keep the switch off and do not claim a performance gain.
+**Intro profile and page-mapping A/B (2026-12-02):** a warmed default run
+ended around 41 ms/frame (last seven lines). Two four-frame timeline samples
+averaged 42.4 ms and 38.9 ms; one 62.9 ms frame spent 16 ms in the title's
+`CopyPageMappings` callback. Three alternating 20-line runs per setting,
+with `VICTORY_MAP_THREADS=1`, compared default mapping (A) to the grouped
+mapping path forced on one thread (B). Median of each run's last-seven
+medians: **41.8 ms A vs 44.6 ms B** (+2.8 ms B); all-three B runs were slower.
+The experimental `VICTORY_MAP_BATCH` path was removed. This is a measured
+regression for this workload; do not reintroduce it without a new hypothesis.
 
 Where a frame goes now (frame lines, once the world has streamed in: 55-80
 ms, up to 18 fps): the card is busy about 63% of a frame (~35 ms); of the

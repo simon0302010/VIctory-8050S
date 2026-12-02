@@ -1353,7 +1353,7 @@ pub fn map_alias(to: u64, from: u64, len: u64) -> bool {
 pub fn map_aliases(ranges: &[(u64, u64, u64)]) -> bool {
     let _costed = Costed::begin(None);
     lift_thread();
-    if side_by_side() <= 1 && !batch_aliases() {
+    if side_by_side() <= 1 {
         return ranges.iter().all(|&(to, from, len)| map_alias(to, from, len));
     }
     // By the page: the address, and the one whose page it is to show.
@@ -1389,14 +1389,6 @@ pub fn map_aliases(ranges: &[(u64, u64, u64)]) -> bool {
         ok &= change(&mut physical, ops);
     }
     ok
-}
-
-/// Uses the grouped page-mapping path even when mappings run on one thread.
-/// This trades per-range bookkeeping for fewer lock/remap setup cycles.
-fn batch_aliases() -> bool {
-    static BATCH: LazyLock<bool> =
-        LazyLock::new(|| std::env::var("VICTORY_MAP_BATCH").is_ok_and(|value| value.trim() != "0"));
-    *BATCH
 }
 
 /// Maps (page number not 0) or unmaps each address; false if a page is not
