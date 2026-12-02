@@ -811,7 +811,10 @@ pub(crate) static HEAP_TEXTURES_TABLED: AtomicU64 = AtomicU64::new(0);
 /// The queue of textures picked by index at the last pass
 /// (`TextureQueue::census`): slots in it, due, waiting for their memory,
 /// uploaded in part, and the frames the oldest due one has waited.
-pub(crate) static HEAP_TEXTURES_QUEUE: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+pub(crate) static HEAP_TEXTURES_QUEUE: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
+/// Since the start: slots a pass refused (the card had no room) and of
+/// them those it held back.
+pub(crate) static HEAP_TEXTURES_REFUSED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 /// Since the start: looks at a slot uploaded in part that found no more of
 /// its memory mapped; uploads of textures not all mapped; and of those,
 /// the ones whose first page was not there (asked by the first page alone,
@@ -2641,7 +2644,9 @@ impl State {
                     && heap.handle(index).is_some_and(|handle| host.texture_slot_made_from(index, handle));
                 if !has_its_texture {
                     refused += 1;
+                    HEAP_TEXTURES_REFUSED[0].fetch_add(1, Ordering::Relaxed);
                     if full_card_pass() {
+                        HEAP_TEXTURES_REFUSED[1].fetch_add(1, Ordering::Relaxed);
                         // Held back for the frames of about four seconds
                         // (`most`), or until the card has room; the pass
                         // goes on, within a count that bounds one pass.

@@ -1351,13 +1351,24 @@ impl TextureQueue {
     /// For the frame line: slots in the queue; of them due at `frame`;
     /// waiting for their memory (looked at, never uploaded); uploaded in
     /// part; and the frames the oldest due one has waited since its write.
-    fn census(&self, frame: u64) -> [u64; 5] {
-        let mut c = [self.slots.len() as u64, 0, 0, 0, 0];
-        for w in self.slots.values() {
+    ///
+    /// Slots uploaded whole and waiting for a recheck (`recheck` sets their
+    /// `looks` to 1) are not "waiting for their memory": they are counted
+    /// apart (index 5), as are the slots held back for want of room on the
+    /// card (index 6). Counted as waiting, the rechecks made up most of the
+    /// 5,000-13,000 "waiting" of the missing-colour run.
+    fn census(&self, frame: u64) -> [u64; 7] {
+        let mut c = [self.slots.len() as u64, 0, 0, 0, 0, 0, 0];
+        for (index, w) in &self.slots {
             if w.mapped > 0 {
                 c[3] += 1;
+            } else if w.checked.2 != 0 {
+                c[5] += 1;
             } else if w.looks > 0 {
                 c[2] += 1;
+            }
+            if self.held.contains_key(index) {
+                c[6] += 1;
             }
             if w.due <= frame {
                 c[1] += 1;
@@ -2129,7 +2140,7 @@ impl HostHeap {
     /// with its write number, in the order to serve them
     /// ([`TextureQueue::due`]), and the queue's counts
     /// ([`TextureQueue::census`]).
-    pub(crate) fn texture_slots_due(&self, frame: u64, max: usize) -> (Vec<(u32, u64)>, [u64; 5]) {
+    pub(crate) fn texture_slots_due(&self, frame: u64, max: usize) -> (Vec<(u32, u64)>, [u64; 7]) {
         let (due, census) = {
             let textures = self.textures.lock().unwrap_or_else(|e| e.into_inner());
             (if max == 0 { Due::default() } else { textures.all_due(frame) }, textures.census(frame))
@@ -6008,7 +6019,7 @@ mod tests {
         // newest, oldest, newest, oldest, and so on
         assert_eq!(order, [5, 10, 17, 11, 16, 12, 15, 13, 14]);
         assert_eq!(q.due(9, 2).len(), 2);
-        assert_eq!(q.census(9), [9, 9, 0, 0, 8]);
+        assert_eq!(q.census(9), [9, 9, 0, 0, 8, 0, 0]);
         // Slot 17's memory is not mapped: again next frame, then in 2, 4, 4.
         let write = |q: &TextureQueue, index: u32| q.due(u64::MAX, 100).iter().find(|d| d.0 == index).unwrap().1;
         let w17 = write(&q, 17);

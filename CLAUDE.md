@@ -7,6 +7,25 @@ decided, update the relevant section here **and** the README, then commit.
 
 ## 0000000000000000000000. RESUME HERE (2026-12-01 night): black flicker = OUR TEXTURE QUEUE
 
+**Update 2026-12-02 (plan step 1, read from run-1796159010, code only):**
+- The old "waiting for their memory" count included slots uploaded whole and
+  waiting for a recheck, so it was inflated. The queue line now counts them
+  apart ("uploaded whole and waiting for a recheck"), plus "held back for want
+  of room on the card" and refusals since the start (HEAP_TEXTURES_REFUSED).
+  Diagnostics only, behaviour unchanged.
+- YELLOW means a texture object slot with no host copy yet (host.rs `later` /
+  descriptor.rs `waiting_texture`), not unmapped memory.
+- Likeliest cause of the yellow/black road: the card is full of textures. In
+  run-1796159010: "the card has no room for more" from 21:05:03, 1,206 passes
+  refused, 139k textures without host copy; `heap_textures` holds refused
+  slots up to 256 frames. Not yet proven per slot.
+- Magenta candidate: Rule::Start stale blanking of tiny textures within 4 KiB
+  (203k slots made stale).
+- Next: one user session with the missingcolor setup, reading the new queue
+  line (held/refused counts while the road is yellow); then a policy fix
+  (room() / the 3 GB target reserve made aware of unified memory, or
+  prioritise held slots).
+
 **State:** `main` = latest commit, installed (diagnostics build). Tree clean.
 `git stash@{0}` = the two no-benefit experiments (probe-light cap
 VICTORY_AMBIENT_PROBE, RT resolves left out VICTORY_RT_RESOLVE); user has
