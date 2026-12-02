@@ -7,6 +7,27 @@ decided, update the relevant section here **and** the README, then commit.
 
 ## 0000000000000000000000. RESUME HERE (2026-12-01 night): black flicker = OUR TEXTURE QUEUE
 
+**PLAN NOW (2026-12-02, after room1; code first, no run until reported;
+the user hands code steps to Sonnet subagents):**
+1. Reserve re-arm (the last yellow road, room1 frame 13263): in
+   resource.rs `targets_room_kept`, when host-written targets grow after
+   settling, keep only the growth seen plus a margin (e.g. 256 MB + growth),
+   never the full 3 GB minus alive again; old rule stays reachable
+   (VICTORY_TARGETS_ROOM_SETTLE_S=0). Check the eviction (1.5 s idle) does
+   not drop copies the scene still uses in such a burst.
+2. Magenta source: give `texture_slot_gone` (memory unmapped 3 s ->
+   null) and slots nulled because their host copy was let go (if that path
+   exists) their own colours in `missing_colors`, apart from stale blanking
+   (`unmake_stale`, Rule::Start, 4 KiB HEAD); log counts per cause. Then fix
+   the rule that nulls valid textures (likely Rule::Start too eager for
+   small textures packed within 4 KiB).
+3. One user session (drive.sh, DRIVE_AUDIO=1 VICTORY_MISSING_COLOR=1, F8 a
+   few times on the highway/bridge): success = no yellow road in any shot,
+   refusals flat after load, magenta cause named by colour.
+4. Then a normal session without colours to confirm the black road/flicker
+   is gone, and update README.
+Budget: stop and report if a step does not give a measured improvement.
+
 **room1 (2026-12-02, run-1796196491, user's drive with the room fix 66e21d0d,
 VICTORY_MISSING_COLOR=1, 8 F8 presses):** much better. Refusals 76k in 10 min
 (queue1: 592k in 4), "held back" 0 at nearly every queue line, title-filled
