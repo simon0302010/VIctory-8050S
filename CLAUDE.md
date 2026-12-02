@@ -7,6 +7,19 @@ decided, update the relevant section here **and** the README, then commit.
 
 ## 0000000000000000000000. RESUME HERE (2026-12-01 night): black flicker = OUR TEXTURE QUEUE
 
+**room1 (2026-12-02, run-1796196491, user's drive with the room fix 66e21d0d,
+VICTORY_MISSING_COLOR=1, 8 F8 presses):** much better. Refusals 76k in 10 min
+(queue1: 592k in 4), "held back" 0 at nearly every queue line, title-filled
+copies up to 4.2 GB (2.4 before). 7 of 8 shots: no yellow. BUT frame 13263
+(07:36:43): the whole bridge road solid yellow. At that moment targets grew
+(host-written 1,322 -> 1,373 MB) and `targets_room_kept` re-armed the FULL
+reserve (256 -> 1,698 MB, targets_settled=false for ~30 s): +41k refusals,
+title-filled 3.9 -> 2.3 GB in one burst (eviction + let-go of the road's
+copies). Next fix: on target growth, keep only the growth plus a margin, not
+3 GB minus alive. Magenta: every shot has some (player's rear window, later
+whole cars/trucks 0.2-0.6% of pixels; queue1 shots 0%); stale slots 201k
+(queue1 203k), so likely Rule::Start, not the eviction: unproven.
+
 **CONFIRMED 2026-12-02 (run queue1, run-1796195818, user's highway drive,
 VICTORY_MISSING_COLOR=1, F8 at frames 5396/5458/5616): yellow = slots HELD
 for want of room on the card.** New queue line at each press: held 3,260 /
