@@ -201,10 +201,12 @@ What was found on the way, measured:
   debug-colored run.
 - **Magenta missing-texture regions**: F8 captures from `run-1796196491`
   show vehicle windows and bodies rendered magenta. Its cumulative counters
-  strongly implicate stale-slot blanking (200,944) over the unmapped-memory
-  timeout path (82), but do not attribute individual pixels; generic view
-  failures are not separately counted. Per-cause coloring is still needed
-  before changing the nulling rule.
+  reported 200,944 stale candidates and 82 memory-away timeout hits, but
+  neither count represented confirmed nulls, so they do not identify the
+  pictured slots. The diagnostics now color stale blanking orange,
+  memory-away nulling blue, and generic texture-view failures magenta; the
+  next capture on the updated build should identify the cause before the
+  nulling rule is changed.
 - **Black flicker** on roads, walls, the player's shirt: not missing
   textures (`VICTORY_MISSING_COLOR=1` shows empty texture slots in magenta,
   yellow or cyan; the flicker stays black). Daytime: no sun shadows beyond

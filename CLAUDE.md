@@ -22,18 +22,19 @@ the user hands code steps to Sonnet subagents):**
    debug-colored run; no F8 capture was made. Earlier run-1796199122 used the
    stale installed build and is not evidence for this fix. Next: do step 2's
    missing-colour attribution, then repeat the diagnostic capture in step 3.
-2. Magenta source: F8 images show magenta on vehicle windows/bodies. In
-   `run-1796196491`, the cumulative counters at frames 13061/13263/13515/
-   14032 were 121,239/125,786/129,471/145,313 stale slots versus 26/28/28/44
-   slots nulled after unmapped memory; final counts were 200,944 vs 82.
-   This strongly implicates `unmake_stale` (Rule::Start, 4 KiB HEAD), but
-   counters are run-wide, not per-pixel, and generic `null_for` is not
-   separately attributed. Add per-cause colors/counters (including
-   `texture_slot_gone`) before changing the nulling rule; then fix whichever
-   cause is confirmed.
+2. Magenta source: F8 images show magenta on vehicle windows/bodies. The old
+   counters were not comparable: stale counts are candidates found, not slots
+   actually nulled; memory-away counts were timeout hits, not confirmed
+   nulls. Added diagnostic colors/counters: orange = stale blanking, blue =
+   unmapped-memory timeout, magenta = generic texture-view failure; queue
+   lines now report actual nulled slots by cause. Do not change the nulling
+   rule until a capture identifies the cause. No separate null-on-copy-eviction
+   path was found: `let_go_idle` requires the host copy to have no other
+   strong references, so a descriptor-held copy prevents eviction.
 3. One user session (drive.sh, DRIVE_AUDIO=1 VICTORY_MISSING_COLOR=1, F8 a
    few times on the highway/bridge): success = no yellow road in any shot,
-   refusals flat after load, magenta cause named by colour.
+   refusals flat after load, magenta cause named by colour. This run still
+   needs the updated diagnostic build.
 4. Then a normal session without colours to confirm the black road/flicker
    is gone, and update README.
 Budget: stop and report if a step does not give a measured improvement.
@@ -48,19 +49,19 @@ reserve (256 -> 1,698 MB, targets_settled=false for ~30 s): +41k refusals,
 title-filled 3.9 -> 2.3 GB in one burst (eviction + let-go of the road's
 copies). Next fix: on target growth, keep only the growth plus a margin, not
 3 GB minus alive. Magenta: every shot has some (player's rear window, later
-whole cars/trucks 0.2-0.6% of pixels; queue1 shots 0%); stale slots 201k
-(queue1 203k), so likely Rule::Start, not the eviction: unproven.
+whole cars/trucks 0.2-0.6% of pixels; queue1 shots 0%). The old stale count
+is candidates detected, not confirmed nulls, so this run did not attribute
+the magenta.
 
 **Magenta capture review (2026-12-02):** `room1/frame-13061.png`,
 `frame-13263.png`, `frame-13515.png`, `frame-14032.png`, and
 `frame-15452.png` show magenta missing-texture regions on vehicles (rear
 windows, bodies, trucks). The queue log near the corresponding captures
-reports cumulative stale-slot counts of 121,239, 125,786, 129,471, and
-145,313, while the unmapped-memory null count is only 26, 28, 28, and 44;
-the run ends at 200,944 stale vs 82 unmapped. This is strong evidence for
-stale blanking as the dominant source, not proof for each pictured slot:
-the counters are cumulative and do not attribute pixels, and generic null
-view failures are not separately counted. No nulling-rule fix has been made.
+reported cumulative stale candidates of 121,239, 125,786, 129,471, and
+145,313, versus 26, 28, 28, and 44 memory-away timeout hits. These are not
+actual null counts, so the apparent difference does not identify the
+pictured slots. The latest run (`run-1796199677`) has no F8 captures; the
+next attribution must use the new colors on the updated build.
 
 **CONFIRMED 2026-12-02 (run queue1, run-1796195818, user's highway drive,
 VICTORY_MISSING_COLOR=1, F8 at frames 5396/5458/5616): yellow = slots HELD

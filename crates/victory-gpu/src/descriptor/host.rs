@@ -484,10 +484,11 @@ fn watch_dim(index: u32, view: &View, for_draw: bool, shown: u64, key: u64) {
 }
 
 /// `VICTORY_MISSING_COLOR=1` (diagnostics for black textures): slots that
-/// would read nothing show a colour instead of black: magenta for a slot made
-/// null (blanked, or its view could not be made), yellow for a slot waiting
-/// for its texture's memory, cyan for the stand-in shown while a new
-/// texture's upload runs ([`neutral`]). 2D textures and arrays only.
+/// would read nothing show a colour instead of black: orange for stale
+/// blanking, blue for memory unmapped past its timeout, magenta when a texture
+/// view could not be made, yellow while waiting for texture memory, and cyan
+/// for the stand-in shown while a new texture's upload runs ([`neutral`]).
+/// 2D textures and arrays only.
 pub(crate) fn missing_colors() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_MISSING_COLOR").is_some_and(|v| v == "1"))
@@ -498,14 +499,47 @@ const GRAY: u32 = 0x8080_8080;
 const CYAN: u32 = 0xFFFF_FF00;
 const MAGENTA: u32 = 0xFFFF_00FF;
 const YELLOW: u32 = 0xFF00_FFFF;
+const BLUE: u32 = 0xFFFF_0000;
+const ORANGE: u32 = 0xFF00_A5FF;
+
+#[derive(Clone, Copy)]
+enum NullCause {
+    Stale,
+    Unmapped,
+    ViewUnavailable,
+}
+
+impl NullCause {
+    fn index(self) -> usize {
+        match self {
+            Self::Stale => 0,
+            Self::Unmapped => 1,
+            Self::ViewUnavailable => 2,
+        }
+    }
+
+    fn color(self) -> u32 {
+        match self {
+            Self::Stale => ORANGE,
+            Self::Unmapped => BLUE,
+            Self::ViewUnavailable => MAGENTA,
+        }
+    }
+}
+
+pub(crate) static NULL_CAUSES: [std::sync::atomic::AtomicU64; 3] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 
 /// A 1x1 RGBA8 texture of colour `rgba` (one of the constants above).
 fn colored(rgba: u32) -> Option<&'static ID3D12Resource> {
-    static TEXTURES: [std::sync::OnceLock<Option<ID3D12Resource>>; 4] = [const { std::sync::OnceLock::new() }; 4];
+    static TEXTURES: [std::sync::OnceLock<Option<ID3D12Resource>>; 6] =
+        [const { std::sync::OnceLock::new() }; 6];
     let slot = match rgba {
         CYAN => 1,
         MAGENTA => 2,
         YELLOW => 3,
+        BLUE => 4,
+        ORANGE => 5,
         _ => 0,
     };
     TEXTURES[slot]
@@ -2506,7 +2540,7 @@ impl HostHeap {
                 }
             }
         }
-        self.unmake(index);
+        self.unmake(index, NullCause::Unmapped);
         STALE[4].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         true
     }
@@ -2729,7 +2763,7 @@ impl HostHeap {
 
     /// Makes host slot `index` null again, as it is before its view is
     /// made: a null view of the kind it held. Under its lock ([`Made`]).
-    fn unmake(&self, index: u32) {
+    fn unmake(&self, index: u32, cause: NullCause) {
         self.quick_is(index, 0);
         let Some(key) = self.made.get(index) else {
             return;
@@ -2738,8 +2772,9 @@ impl HostHeap {
         if key == 0 {
             return;
         }
+        NULL_CAUSES[cause.index()].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         match view_at(key as u32, (key >> 32) as u32) {
-            Some(view) => null_for(&view, self.at(index)),
+            Some(view) => null_for_cause(&view, self.at(index), cause),
             None => null_view(self.at(index)),
         }
         self.put(index);
@@ -2787,7 +2822,7 @@ impl HostHeap {
                         );
                     }
                 }
-                self.unmake(slot);
+                self.unmake(slot, NullCause::Stale);
             }
         }
     }
@@ -5220,9 +5255,24 @@ pub(crate) fn placed_texture(view: &View) -> Option<View> {
 /// cannot make: unordered access (to a buffer or a 2D texture) or a shader
 /// view. Writes to it are dropped, reads give zeros.
 fn null_for(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) {
-    if missing_colors() && is_texture_view(view) && colored_for(view, at, MAGENTA, false).is_some() {
+    if is_texture_view(view) {
+        NULL_CAUSES[NullCause::ViewUnavailable.index()]
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    null_for_cause(view, at, NullCause::ViewUnavailable);
+}
+
+fn null_for_cause(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE, cause: NullCause) {
+    if missing_colors()
+        && is_texture_view(view)
+        && colored_for(view, at, cause.color(), false).is_some()
+    {
         return;
     }
+    null_for_default(view, at);
+}
+
+fn null_for_default(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) {
     let Some(host) = host() else { return };
     let is_buffer = |r: &usize| crate::resource::buffer_bytes(*r as crate::object::This).is_some();
     // Unordered views: whether a buffer, and the title's view dimension.
