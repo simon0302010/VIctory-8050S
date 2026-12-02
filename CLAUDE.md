@@ -37,13 +37,29 @@ the user hands code steps to Sonnet subagents):**
    operations; its 20.1M generic count is repeated calls, not unique slots.
    The next diagnostics also count markers successfully installed vs. unable
    to color, so don't interpret the old generic count as visible failures.
-3. One user session (drive.sh, DRIVE_AUDIO=1 VICTORY_MISSING_COLOR=1, F8 a
-   few times on the highway/bridge): success = no yellow road in any shot,
-   refusals flat after load, magenta cause named by colour. This run still
-   needs the updated diagnostic build.
-4. Then a normal session without colours to confirm the black road/flicker
-   is gone, and update README.
+   The later direct run is reviewed below; it still did not capture the
+   affected vehicle windows in a diagnostic color.
+3. If a vehicle window turns yellow or magenta again, press F8 while it is
+   visible. The yellow stand-in means the texture slot has no host copy yet;
+   it does not by itself distinguish unmapped memory from other upload waits.
+   Keep the nulling rule unchanged until the affected window is tied to a
+   cause-specific marker.
+4. After the affected slot is attributed and fixed, verify in a normal
+   session without colors that the black road/flicker is gone, then update
+   README.
 Budget: stop and report if a step does not give a measured improvement.
+
+**Latest cause-color run (2026-12-02, `null-live`, `run-1796204773`):** the
+direct, no-sound run captured F8 pairs 2078-2079, 5119-5120, 5625-5626, and
+7154-7155. Frames 2078-2079 show a narrow bright-yellow line along the house
+fascia and beside an upstairs window. It is consistent with the yellow
+waiting-texture stand-in, but the pane itself is not yellow and the exact slot
+is not identified; the nearby queue reported 2 waiting-for-memory slots.
+Other captures show no clear diagnostic color on vehicle windows (the
+windshields remain dark/ordinary). Their nearby waiting counts were 18, 98,
+and 15, which do not imply a visible marker. Marker-operation totals are
+cumulative, not per-slot or per-pixel evidence. No underlying nulling/upload
+policy has been changed.
 
 **room1 (2026-12-02, run-1796196491, user's drive with the room fix 66e21d0d,
 VICTORY_MISSING_COLOR=1, 8 F8 presses):** much better. Refusals 76k in 10 min

@@ -210,6 +210,16 @@ What was found on the way, measured:
   20,120,271 generic null operations; the generic count includes repeated
   calls, not unique slots. A follow-up diagnostic now counts markers actually
   installed vs. unable to color, before changing the nulling rule.
+- **Latest cause-color run (`null-live`, `run-1796204773`)**: four F8 pairs
+  (2078-2079, 5119-5120, 5625-5626, 7154-7155). Frames 2078-2079 show a
+  narrow bright-yellow line along the house fascia and beside an upstairs
+  window; this is consistent with the yellow waiting-texture stand-in, though
+  the window pane itself is not yellow and the queue cannot identify the
+  exact slot. Nearby, the queue reported 2 waiting-for-memory slots. The
+  vehicle windows in the other captures show no clear diagnostic colors.
+  Their waiting counts (18, 98, 15) are not proof that a marker was visible;
+  queue counts and marker-operation totals are cumulative, not per-pixel or
+  per-slot evidence.
 - **Black flicker** on roads, walls, the player's shirt: not missing
   textures (`VICTORY_MISSING_COLOR=1` shows empty texture slots in magenta,
   yellow or cyan; the flicker stays black). Daytime: no sun shadows beyond
