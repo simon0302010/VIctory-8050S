@@ -98,6 +98,38 @@ pub(crate) struct ResourceDesc {
     flags: u32,
 }
 
+fn local_subresource_index(
+    base: u32,
+    title_levels: u32,
+    host_levels: u32,
+    host_layers: u32,
+    subresource: u32,
+) -> Option<u32> {
+    if title_levels == 0 || host_levels == 0 {
+        return None;
+    }
+    let layer = subresource / title_levels;
+    let level = subresource % title_levels;
+    let local_level = level.checked_sub(base)?;
+    (layer < host_layers && local_level < host_levels).then(|| layer * host_levels + local_level)
+}
+
+fn title_subresource_index(
+    base: u32,
+    title_levels: u32,
+    host_levels: u32,
+    host_layers: u32,
+    subresource: u32,
+) -> Option<u32> {
+    if title_levels == 0 || host_levels == 0 {
+        return None;
+    }
+    let layer = subresource / host_levels;
+    let level = subresource % host_levels;
+    let title_level = base.checked_add(level)?;
+    (layer < host_layers && title_level < title_levels).then(|| layer * title_levels + title_level)
+}
+
 #[cfg(windows)]
 impl ResourceDesc {
     /// Width, height, format and levels (`crate::texstore`).
@@ -686,6 +718,12 @@ pub(crate) struct PlacedFootprint {
 }
 
 impl PlacedFootprint {
+    pub(crate) fn extent(self) -> [u32; 3] {
+        [self.width, self.height, self.depth]
+    }
+}
+
+impl PlacedFootprint {
     /// The bytes it spans in a buffer: every row pitched but the last.
     pub(crate) fn bytes(&self) -> Option<u64> {
         let (element, block) = element(self.format)?;
@@ -1167,6 +1205,8 @@ struct Resource {
 pub(crate) struct HostTexture {
     pub(crate) texture: windows::Win32::Graphics::Direct3D12::ID3D12Resource,
     pub(crate) state: std::sync::atomic::AtomicU32,
+    /// Subresources written by copies or resolves on the host GPU.
+    pub(crate) gpu_written: crate::texture::GpuWritten,
     /// The bytes the host gives it.
     bytes: u64,
     /// Whether its contents come from title memory ([`fills`]): counted in
@@ -2575,16 +2615,62 @@ impl HostTexture {
         self.flags
     }
 
+    pub(crate) fn local_subresource(&self, resource: This, subresource: u32) -> Option<u32> {
+        let (_, desc) = texture_memory(resource)?;
+        let title_levels = u32::from(desc.mip_levels);
+        // SAFETY: the host texture is live.
+        let host_desc = unsafe { self.texture.GetDesc() };
+        let host_levels = u32::from(host_desc.MipLevels);
+        let host_layers = if host_desc.Dimension
+            == windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DIMENSION_TEXTURE3D
+        {
+            1
+        } else {
+            u32::from(host_desc.DepthOrArraySize)
+        };
+        local_subresource_index(
+            self.base,
+            title_levels,
+            host_levels,
+            host_layers,
+            subresource,
+        )
+    }
+
+    pub(crate) fn title_subresource(&self, resource: This, subresource: u32) -> Option<u32> {
+        let (_, desc) = texture_memory(resource)?;
+        let title_levels = u32::from(desc.mip_levels);
+        // SAFETY: the host texture is live.
+        let host_desc = unsafe { self.texture.GetDesc() };
+        let host_levels = u32::from(host_desc.MipLevels);
+        let host_layers = if host_desc.Dimension
+            == windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DIMENSION_TEXTURE3D
+        {
+            1
+        } else {
+            u32::from(host_desc.DepthOrArraySize)
+        };
+        title_subresource_index(
+            self.base,
+            title_levels,
+            host_levels,
+            host_layers,
+            subresource,
+        )
+    }
+
     fn new(texture: windows::Win32::Graphics::Direct3D12::ID3D12Resource, state: u32) -> HostTexture {
         use std::sync::atomic::Ordering::Relaxed;
         let bytes = host_bytes(&texture);
         // SAFETY: a live texture.
-        let flags = unsafe { texture.GetDesc() }.Flags.0 as u32;
+        let desc = unsafe { texture.GetDesc() };
+        let flags = desc.Flags.0 as u32;
         HOST_TEXTURES[0].fetch_add(1, Relaxed);
         HOST_TEXTURES[1].fetch_add(bytes, Relaxed);
         HostTexture {
             texture,
             state: std::sync::atomic::AtomicU32::new(state),
+            gpu_written: crate::texture::GpuWritten::of(&desc),
             bytes,
             filled: false,
             tiled: None,
@@ -2608,10 +2694,12 @@ impl HostTexture {
     ) -> HostTexture {
         HOST_TEXTURES[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // SAFETY: a live texture.
-        let flags = unsafe { texture.GetDesc() }.Flags.0 as u32;
+        let desc = unsafe { texture.GetDesc() };
+        let flags = desc.Flags.0 as u32;
         HostTexture {
             texture,
             state: std::sync::atomic::AtomicU32::new(state),
+            gpu_written: crate::texture::GpuWritten::of(&desc),
             bytes: 0,
             filled: false,
             tiled: Some(tiled),
@@ -3466,6 +3554,53 @@ pub(crate) fn texture_at(address: u64, desc: &[u32; 14]) -> Option<This> {
     Some(out)
 }
 
+/// Whether copies into a title texture are also propagated to compatible
+/// views placed over the same memory.
+#[cfg(windows)]
+pub(crate) fn placed_copied() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_PLACED_COPIED").is_some_and(|v| v == "1"))
+}
+
+/// Number of levels a placed view can share with a texture written at the
+/// same address, provided their texel/block layouts are byte-compatible.
+pub(crate) fn twin_levels(view: &[u32; 14], written: &[u32; 14]) -> Option<u32> {
+    let view_format = element(pc_format(view[8]))?;
+    let written_format = element(pc_format(written[8]))?;
+    let levels = view[7] >> 16;
+    (view[0] == written[0]
+        && (view[4], view[5], view[6]) == (written[4], written[5], written[6])
+        && view[7] & 0xFFFF == written[7] & 0xFFFF
+        && (1..=written[7] >> 16).contains(&levels)
+        && view_format == written_format)
+        .then_some(levels)
+}
+
+/// The compatible texture resources placed at the same address as `this`.
+#[cfg(windows)]
+pub(crate) fn placed_twins(this: This) -> Vec<(This, u32)> {
+    if this.is_null() || !placed_copied() {
+        return Vec::new();
+    }
+    let Some((memory, desc)) = texture_memory(this) else {
+        return Vec::new();
+    };
+    // SAFETY: ResourceDesc is the title's 56-byte description.
+    let words = unsafe {
+        std::ptr::from_ref(&desc)
+            .cast::<[u32; 14]>()
+            .read_unaligned()
+    };
+    let address = memory as u64;
+    let map = PLACED_TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
+    map.range((address, [0; 14])..=(address, [u32::MAX; 14]))
+        .filter(|&(_, &resource)| resource != this as usize)
+        .filter_map(|((_, view_desc), &resource)| {
+            twin_levels(view_desc, &words).map(|levels| (resource as This, levels))
+        })
+        .collect()
+}
+
 pub(crate) extern "system" fn create_placed(
     _: This,
     heap: This,
@@ -3678,7 +3813,39 @@ pub(crate) fn test_buffer(width: u64) -> This {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cropped_host_texture_uses_local_subresource_indices() {
+        assert_eq!(local_subresource_index(2, 9, 7, 2, 2), Some(0));
+        assert_eq!(local_subresource_index(2, 9, 7, 2, 8), Some(6));
+        assert_eq!(local_subresource_index(2, 9, 7, 2, 11), Some(7));
+        assert_eq!(local_subresource_index(2, 9, 7, 2, 1), None);
+        assert_eq!(local_subresource_index(2, 9, 7, 2, 18), None);
+        assert_eq!(title_subresource_index(2, 9, 7, 2, 0), Some(2));
+        assert_eq!(title_subresource_index(2, 9, 7, 2, 7), Some(11));
+        assert_eq!(title_subresource_index(2, 9, 7, 2, 14), None);
+    }
     use crate::object::slot;
+
+    #[test]
+    fn placed_view_compatibility_requires_matching_layout() {
+        let desc = |format: u32, levels: u32| {
+            let mut words = [0; 14];
+            words[0] = 3;
+            words[4] = 256;
+            words[6] = 256;
+            words[7] = (levels << 16) | 1;
+            words[8] = format;
+            words
+        };
+        let view = desc(29, 3);
+        assert_eq!(twin_levels(&view, &desc(28, 4)), Some(3));
+        assert_eq!(twin_levels(&view, &desc(28, 2)), None);
+        let mut wrong_width = desc(28, 4);
+        wrong_width[4] += 1;
+        assert_eq!(twin_levels(&view, &wrong_width), None);
+        assert_eq!(twin_levels(&desc(0xffff, 1), &desc(28, 1)), None);
+    }
 
     #[test]
     fn target_reserve_rearms_only_for_growth_after_settling() {

@@ -2566,6 +2566,12 @@ struct Deferred {
     /// Whether the indirect-work budget is zeroed for this recording (a
     /// step on the CPU, or in the list for the card's copy).
     budget_zeroed: bool,
+    /// Host copies this list's texture copies and resolves write, and the
+    /// subresources to promote when the list is submitted.
+    copied_into: Vec<(std::sync::Arc<crate::resource::HostTexture>, u64)>,
+    /// Placed views whose compatible source writes may need copying at
+    /// submission, once earlier lists' writes are known.
+    placed_views: std::collections::BTreeMap<u64, crate::texture::LateView>,
     /// The indirect scratch buffer (`HostList::indirect_args`, by its
     /// interface pointer) that a clamp in this recording left readable as
     /// indirect arguments; 0 if none. It stays readable until the next
@@ -6090,6 +6096,9 @@ impl Host {
                 marks.push((lists.len(), crate::copystat::Timed::Prelude));
                 lists.push(Some(prelude));
             }
+            for (copy, written) in &list.deferred().copied_into {
+                copy.gpu_written.submit(*written);
+            }
             #[cfg(feature = "diagnostics")]
             marks.push((
                 lists.len(),
@@ -7147,7 +7156,7 @@ impl HostList {
     /// from the other, if a list submitted earlier left it behind. For
     /// title-written textures refreshed on this submission (`uploads`), it
     /// records `CopyTextureRegion` right before the list runs.
-    fn prelude(&self, uploads: &[(crate::texture::PreludeUpload, bool)]) -> Option<ID3D12CommandList> {
+    fn prelude(&self, uploads: &[(crate::texture::PreludeUpload, (bool, u32))]) -> Option<ID3D12CommandList> {
         const COPY_DEST: u32 = 0x400;
         const COPY_SOURCE: u32 = 0x800;
         let host_state = |state: u32| D3D12_RESOURCE_STATES(state as i32);
@@ -7170,6 +7179,12 @@ impl HostList {
             u.twin.behind.store(left, Ordering::Relaxed);
         }
         drop(twins);
+        let placed_copies: Vec<_> = self
+            .deferred()
+            .placed_views
+            .iter()
+            .filter_map(|(&key, view)| Some((key, view.submitted_copy()?)))
+            .collect();
         // A copy runs with its textures in the copy states: each moves
         // there from its real state, and from there to the state the list
         // starts with (back to its real state if the list does not use it).
@@ -7203,7 +7218,37 @@ impl HostList {
                 }
             }
         }
-        for (upload, first_upload) in uploads {
+        for (_, copy) in &placed_copies {
+            let (from, to) = copy.copies();
+            for texture in [from, to] {
+                let state = if std::sync::Arc::ptr_eq(texture, from) {
+                    COPY_SOURCE
+                } else {
+                    COPY_DEST
+                };
+                let key = std::sync::Arc::as_ptr(texture) as usize;
+                let real = copying
+                    .get(&key)
+                    .copied()
+                    .unwrap_or_else(|| texture.state.load(Ordering::Relaxed));
+                copying.insert(key, state);
+                if real != state {
+                    to_copy.push(transition(
+                        &texture.texture,
+                        host_state(real),
+                        host_state(state),
+                    ));
+                    if !states.contains_key(&key) {
+                        barriers.push(transition(
+                            &texture.texture,
+                            host_state(state),
+                            host_state(real),
+                        ));
+                    }
+                }
+            }
+        }
+        for (upload, (first_upload, _)) in uploads {
             let copy = &upload.copy;
             let key = std::sync::Arc::as_ptr(copy) as usize;
             // A texture cut from a block may lie where another did: what the card
@@ -7246,7 +7291,8 @@ impl HostList {
             (real != *first)
                 .then(|| transition(&copy.texture, host_state(real), host_state(*first)))
         }));
-        if barriers.is_empty() && syncs.is_empty() && uploads.is_empty() {
+        if barriers.is_empty() && syncs.is_empty() && uploads.is_empty() && placed_copies.is_empty()
+        {
             return None;
         }
         let Some((allocator, list)) = self
@@ -7270,8 +7316,11 @@ impl HostList {
                 for (depth, twin, colour) in &syncs {
                     record_twin_copy(list, &depth.texture, twin, *colour);
                 }
-                for (upload, _) in uploads {
-                    upload.record(self, list);
+                for (upload, (_, levels)) in uploads {
+                    upload.record(self, list, *levels);
+                }
+                for (_, copy) in &placed_copies {
+                    copy.record(list);
                 }
                 if !barriers.is_empty() {
                     list.ResourceBarrier(&barriers);
@@ -7281,6 +7330,10 @@ impl HostList {
         };
         if let Err(e) = recorded {
             fail(format_args!("a host state prelude did not record ({e})"));
+        }
+        for (_, copy) in &placed_copies {
+            copy.mark_written();
+            self.keep(copy.keep_buffer());
         }
         list.cast().ok()
     }
@@ -7847,6 +7900,54 @@ impl HostList {
         self.deferred().copies.push(Step::Texture(upload));
     }
 
+    /// Records a texture copy or resolve in this list. Its host copy learns
+    /// the write now for later recording on the same list, and again at
+    /// submission for lists submitted after this one.
+    pub(crate) fn note_gpu_written(&self, resource: crate::object::This, subresource: Option<u32>) {
+        let Some(copy) = crate::resource::made_copy(resource) else {
+            return;
+        };
+        let subresource = match subresource {
+            Some(subresource) => {
+                let Some(local) = copy.local_subresource(resource, subresource) else {
+                    return;
+                };
+                Some(local)
+            }
+            None => None,
+        };
+        let written = copy.gpu_written.record(subresource);
+        if written == 0 {
+            return;
+        }
+        let mut deferred = self.deferred();
+        if let Some((last, mask)) = deferred.copied_into.last_mut()
+            && std::sync::Arc::ptr_eq(last, &copy)
+        {
+            *mask |= written;
+        } else {
+            deferred.copied_into.push((copy, written));
+        }
+    }
+
+    pub(crate) fn recorded_gpu_writes(
+        &self,
+        copy: &std::sync::Arc<crate::resource::HostTexture>,
+    ) -> u64 {
+        self.deferred()
+            .copied_into
+            .iter()
+            .filter(|(other, _)| std::sync::Arc::ptr_eq(copy, other))
+            .fold(0, |all, (_, mask)| all | mask)
+    }
+
+    pub(crate) fn sync_placed_view(&self, view: crate::texture::LateView) {
+        self.deferred()
+            .placed_views
+            .entry(view.key())
+            .or_insert(view);
+    }
+
     /// Runs the list's submission-time steps; refreshes go into `batch`
     /// (the title's big buffers, a 174 MB one among them, are read by most
     /// lists of a submission, through many ranges). Copies and fills that
@@ -7859,7 +7960,7 @@ impl HostList {
         batch: &mut Batch,
         air: &[(usize, usize)],
         taken: impl Fn(usize) -> bool,
-    ) -> Vec<(crate::texture::PreludeUpload, bool)> {
+    ) -> Vec<(crate::texture::PreludeUpload, (bool, u32))> {
         #[cfg(feature = "diagnostics")]
         use crate::copystat::{C, add};
         // The time and the bytes of the copies and fills, some 13,000 a
@@ -8011,9 +8112,9 @@ impl HostList {
         // buffer changed so `self.prelude` uploads them on this exact submission.
         batch.refresh_textures();
         let mut uploads = Vec::new();
-        for upload in textures {
-            if let Some(first_upload) = upload.finish_refresh() {
-                uploads.push((upload, first_upload));
+        for mut upload in textures {
+            if let Some(uploaded) = upload.finish_refresh() {
+                uploads.push((upload, uploaded));
             }
         }
         uploads

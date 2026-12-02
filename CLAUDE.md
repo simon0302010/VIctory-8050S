@@ -49,6 +49,21 @@ the user hands code steps to Sonnet subagents):**
    README.
 Budget: stop and report if a step does not give a measured improvement.
 
+**Graphics-copy fixes ported from `lobomfz/VIctory-xmem` (2026-12-02,
+code-only; no game run):** uploads now track GPU-written texture
+subresources, so a later title-memory refresh can still fill other mips
+without replacing prior copy/resolve output. Partial `CopyTextureRegion`
+operations conservatively protect their whole destination subresource;
+resources with more than 64 subresources conservatively protect the whole
+texture. Copy and resolve subresource indices are translated when the host
+copy starts at a cropped mip. Compatible placed-view propagation is
+available behind `VICTORY_PLACED_COPIED=1` (off by default); its temporary
+copy buffer is kept through submission. `VICTORY_KEEP_GPU_WRITTEN=0` restores
+the previous whole-texture upload behavior. The four edited Rust files pass
+Windows-target `cargo check`; focused Windows-target tests compiled and the
+mask/index tests passed under Proton. Runtime graphics behavior remains
+unverified. Do not start a game for this until the user authorizes a run.
+
 **Latest cause-color run (2026-12-02, `null-live`, `run-1796204773`):** the
 direct, no-sound run captured F8 pairs 2078-2079, 5119-5120, 5625-5626, and
 7154-7155. Frames 2078-2079 show a narrow bright-yellow line along the house

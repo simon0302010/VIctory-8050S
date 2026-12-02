@@ -220,6 +220,16 @@ What was found on the way, measured:
   Their waiting counts (18, 98, 15) are not proof that a marker was visible;
   queue counts and marker-operation totals are cumulative, not per-pixel or
   per-slot evidence.
+- **GPU-written texture preservation, ported from `lobomfz/VIctory-xmem`
+  (2026-12-02; runtime picture not yet verified)**: later title-memory uploads
+  preserve subresources already written by GPU copies or resolves, while still
+  allowing untouched subresources to upload. Partial region copies preserve
+  their whole destination subresource; textures above 64 subresources
+  conservatively preserve the whole texture. Host copies cropped to later mips
+  translate title subresource indices to their local mip indices.
+  `VICTORY_KEEP_GPU_WRITTEN=0` restores the previous behavior.
+  `VICTORY_PLACED_COPIED=1` additionally propagates full-subresource copies to
+  compatible placed views; this remains opt-in pending an in-game check.
 - **Black flicker** on roads, walls, the player's shirt: not missing
   textures (`VICTORY_MISSING_COLOR=1` shows empty texture slots in magenta,
   yellow or cyan; the flicker stays black). Daytime: no sun shadows beyond

@@ -1038,6 +1038,8 @@ extern "system" fn copy_resource(this: This, dst: This, src: This) {
             list.note_op(|| format!("copy resource {src:?} to {dst:?}"));
             // SAFETY: an open list and live textures.
             unsafe { list.list.CopyResource(to, from) };
+            list.note_gpu_written(dst, None);
+            twin_copies(list, dst, None);
         } else if let (Some((to, a)), Some((from, b))) = (
             crate::resource::buffer_bytes(dst),
             crate::resource::buffer_bytes(src),
@@ -1051,6 +1053,106 @@ extern "system" fn copy_resource(this: This, dst: This, src: This) {
 
 extern "system" fn copy_resource_x(this: This, dst: This, src: This, _flags: u32) {
     copy_resource(this, dst, src);
+}
+
+#[cfg(windows)]
+fn twin_copies(list: &crate::host::HostList, source: This, subresource: Option<u32>) {
+    let subresource = match subresource {
+        Some(subresource) => {
+            let Some(copy) = crate::resource::made_copy(source) else {
+                return;
+            };
+            let Some(local) = copy.local_subresource(source, subresource) else {
+                return;
+            };
+            Some(local)
+        }
+        None => None,
+    };
+    for (view, levels) in crate::resource::placed_twins(source) {
+        let _ = crate::texture::twin_copy(list, view, levels, source, subresource);
+    }
+}
+
+#[cfg(windows)]
+fn copy_extent(
+    texture: &windows::Win32::Graphics::Direct3D12::ID3D12Resource,
+    subresource: u32,
+) -> Option<[u32; 3]> {
+    use windows::Win32::Graphics::Direct3D12::D3D12_PLACED_SUBRESOURCE_FOOTPRINT;
+    let host = crate::host::host()?;
+    // SAFETY: a live resource and output for one subresource.
+    let desc = unsafe { texture.GetDesc() };
+    let mut footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
+    unsafe {
+        host.device.GetCopyableFootprints(
+            &desc,
+            subresource,
+            1,
+            0,
+            Some(&mut footprint),
+            None,
+            None,
+            None,
+        );
+    }
+    let footprint = footprint.Footprint;
+    (footprint.Width != 0 && footprint.Height != 0 && footprint.Depth != 0).then_some([
+        footprint.Width,
+        footprint.Height,
+        footprint.Depth,
+    ])
+}
+
+#[cfg(windows)]
+fn full_subresource_copy(
+    destination: &windows::Win32::Graphics::Direct3D12::ID3D12Resource,
+    destination_subresource: u32,
+    x: u32,
+    y: u32,
+    z: u32,
+    source: CopyLocation,
+    source_box: *const [u32; 6],
+) -> bool {
+    const FOOTPRINT: u32 = 1;
+    if (x, y, z) != (0, 0, 0) {
+        return false;
+    }
+    let Some(destination_extent) = copy_extent(destination, destination_subresource) else {
+        return false;
+    };
+    let source_extent = if source.kind == FOOTPRINT {
+        source.footprint.extent()
+    } else {
+        let Some(texture) = crate::resource::host_resource(source.resource) else {
+            return false;
+        };
+        let Some(copy) = crate::resource::made_copy(source.resource) else {
+            return false;
+        };
+        let Some(local) = copy.local_subresource(source.resource, source.footprint.offset as u32)
+        else {
+            return false;
+        };
+        let Some(extent) = copy_extent(&texture, local) else {
+            return false;
+        };
+        extent
+    };
+    let bounds = if source_box.is_null() {
+        [
+            0,
+            0,
+            0,
+            source_extent[0],
+            source_extent[1],
+            source_extent[2],
+        ]
+    } else {
+        // SAFETY: the title supplies a six-coordinate box.
+        unsafe { *source_box }
+    };
+    bounds[..3] == [0, 0, 0] && bounds[3..] == source_extent && destination_extent == source_extent
 }
 
 /// A copy location as titles pass it, laid out as the host's: a resource,
@@ -1176,11 +1278,29 @@ extern "system" fn copy_texture_region(
             if crate::texture::title_written(texture) {
                 crate::texture::upload(list, src.resource, texture);
             }
+            let Some(copy) = crate::resource::made_copy(src.resource) else {
+                return;
+            };
+            let Some(local) = copy.local_subresource(src.resource, src.footprint.offset as u32)
+            else {
+                return;
+            };
+            from.footprint.offset = u64::from(local);
             if !same {
                 ensure_state(list, src.resource, COPY_SOURCE);
             }
             from.resource = texture.as_raw().cast_const().cast();
         }
+        let Some(destination_copy) = crate::resource::made_copy(dst.resource) else {
+            return;
+        };
+        let Some(destination_subresource) =
+            destination_copy.local_subresource(dst.resource, dst.footprint.offset as u32)
+        else {
+            return;
+        };
+        let full_copy =
+            full_subresource_copy(&to, destination_subresource, x, y, z, src, source_box);
         // A depth texture shaders also write: what they wrote, first (the
         // source above too).
         list.twin_use(dst.resource, false, true);
@@ -1231,6 +1351,7 @@ extern "system" fn copy_texture_region(
         }
         ensure_state(list, dst.resource, COPY_DEST);
         let mut to_location = dst;
+        to_location.footprint.offset = u64::from(destination_subresource);
         to_location.resource = to.as_raw().cast_const().cast();
         let host_box = (!source_box.is_null()).then(|| source_box.cast::<D3D12_BOX>());
         #[cfg(feature = "diagnostics")]
@@ -1269,6 +1390,10 @@ extern "system" fn copy_texture_region(
                 host_box,
             )
         };
+        list.note_gpu_written(dst.resource, Some(dst.footprint.offset as u32));
+        if full_copy {
+            twin_copies(list, dst.resource, Some(dst.footprint.offset as u32));
+        }
     }
     #[cfg(not(windows))]
     let _ = (this, dst, x, y, z, src, source_box);
@@ -1378,6 +1503,18 @@ extern "system" fn resolve(
         if unlike(dst, src) {
             return;
         }
+        let (Some(dst_copy), Some(src_copy)) = (
+            crate::resource::made_copy(dst),
+            crate::resource::made_copy(src),
+        ) else {
+            return;
+        };
+        let (Some(dst_local), Some(src_local)) = (
+            dst_copy.local_subresource(dst, dst_sub),
+            src_copy.local_subresource(src, src_sub),
+        ) else {
+            return;
+        };
         // Depth textures shaders also write: what they wrote, first.
         list.twin_use(dst, false, true);
         list.twin_use(src, false, false);
@@ -1394,7 +1531,9 @@ extern "system" fn resolve(
             let format = if crate::resource::stands_in(dst) { a.Format } else { DXGI_FORMAT(format as i32) };
             if (a.Width, a.Height) == (b.Width, b.Height) {
                 list.list
-                    .ResolveSubresource(to, dst_sub, from, src_sub, format);
+                    .ResolveSubresource(to, dst_local, from, src_local, format);
+                list.note_gpu_written(dst, Some(dst_sub));
+                twin_copies(list, dst, Some(dst_sub));
             } else if let Ok(list1) = list.list.cast::<ID3D12GraphicsCommandList1>() {
                 // The console clips a larger source to the destination.
                 let rect = RECT {
@@ -1405,15 +1544,17 @@ extern "system" fn resolve(
                 };
                 list1.ResolveSubresourceRegion(
                     to,
-                    dst_sub,
+                    dst_local,
                     0,
                     0,
                     from,
-                    src_sub,
+                    src_local,
                     Some(&rect),
                     format,
                     D3D12_RESOLVE_MODE_AVERAGE,
                 );
+                list.note_gpu_written(dst, Some(dst_sub));
+                twin_copies(list, dst, Some(dst_sub));
             }
         }
     }
